@@ -20,7 +20,7 @@
 | **4. 形式手法** | 全入力に対する不変条件の機械証明（Lean 4） | `scripts/check_lean_axioms.py`（`sorry` / 未承認公理 / `native_decide` 全モジュール監査） |
 | **5. ランタイム** | ノイズや熱ダレを排除した統計的改善判定 | `scripts/abba_gate.py`（交互 `A-B-B-A`, `N >= 3`） |
 | **6. フィードバックループ** | 1 コマンド 5-Gate CI + Clean-Room 外部巡回 | `scripts/check_all_gates.sh` |
-| **7. エージェントの判断** | 最小限のルール／スキルと、その定量的効果測定 | `rules/AGENTS.md` + `scripts/eval_agent_efficiency.py` |
+| **7. エージェントの判断** | 最小限のルール／スキルと、その定量的効果測定 | `rules/AGENTS.md`、`batched-code-io` (`scripts/batch_io.py`)、`scripts/eval_agent_efficiency.py` |
 
 ---
 

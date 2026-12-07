@@ -11,6 +11,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import abba_gate  # noqa: E402
+import batch_io  # noqa: E402
 import check_hygiene  # noqa: E402
 import check_immutable_core  # noqa: E402
 import check_lean_axioms  # noqa: E402
@@ -84,6 +85,54 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(rep["user_inputs"], 1)
             self.assertEqual(rep["by_model"]["m1"]["read_only_pct"], 50.0)
             self.assertEqual(rep["by_model"]["m1"]["edit_density"], 0.5)
+
+    def test_batch_io_slice_numbers_lines_across_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.rs"
+            b = Path(td) / "b.rs"
+            a.write_text("\n".join(f"line_{i}" for i in range(1, 11)) + "\n", encoding="utf-8")
+            b.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+            out = batch_io.slice_files([f"{a}:2-3,8-9", f"{b}:2-3"])
+            self.assertIn("2 | line_2", out)
+            self.assertIn("9 | line_9", out)
+            self.assertNotIn("line_5", out)
+            self.assertIn("2 | beta", out)
+
+    def test_batch_io_patch_atomic_rollback_and_crlf_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            f1 = Path(td) / "one.ts"
+            f2 = Path(td) / "two.ts"
+            orig1 = "const x = 1;\r\nconst y = 2;\r\n"
+            orig2 = "function run(a) { return a; }\n"
+            f1.write_bytes(orig1.encode("utf-8"))
+            f2.write_bytes(orig2.encode("utf-8"))
+
+            # Second file fails uniqueness check -> f1 MUST remain byte-for-byte untouched!
+            bad_spec = [
+                {"path": str(f1), "replacements": [{"old": "const x = 1;", "new": "const x = 10;", "count": 1}]},
+                {"path": str(f2), "replacements": [{"old": "nonexistent()", "new": "noop()", "count": 1}]},
+            ]
+            res_fail = batch_io.apply_atomic_patch(bad_spec)
+            self.assertEqual(res_fail["status"], "FAIL")
+            self.assertEqual(f1.read_bytes(), orig1.encode("utf-8"))
+            self.assertEqual(f2.read_bytes(), orig2.encode("utf-8"))
+
+            # Dry-run produces diff without modifying disk
+            good_spec = [
+                {"path": str(f1), "replacements": [{"old": "const x = 1;", "new": "const x = 10;", "count": 1}]},
+                {"path": str(f2), "replacements": [{"old": "run(a)", "new": "run(b)", "count": 1}]},
+            ]
+            res_dry = batch_io.apply_atomic_patch(good_spec, dry_run=True)
+            self.assertEqual(res_dry["status"], "PASS")
+            self.assertIn("-const x = 1;", res_dry["diff"])
+            self.assertEqual(f1.read_bytes(), orig1.encode("utf-8"))
+
+            # Actual apply modifies both atomically and preserves CRLF in f1
+            res_ok = batch_io.apply_atomic_patch(good_spec, dry_run=False)
+            self.assertEqual(res_ok["status"], "PASS")
+            self.assertEqual(res_ok["files_modified"], 2)
+            self.assertEqual(f1.read_bytes(), b"const x = 10;\r\nconst y = 2;\r\n")
+            self.assertEqual(f2.read_bytes(), b"function run(b) { return a; }\n")
 
 
 if __name__ == "__main__":
