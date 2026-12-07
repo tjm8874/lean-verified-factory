@@ -1,0 +1,15 @@
+{
+  "name": "lean-verified-factory",
+  "displayName": "Lean-Verified Auto-Improvement Factory",
+  "version": "0.1.0",
+  "description": "Deterministic 5-Gate software auto-improvement harness combining Lean 4 formal proofs, immutable-core guards, differential testing, ABBA statistical gates, and agent efficiency evals (modeled on LeanSonic).",
+  "logo": "assets/logo.svg",
+  "author": "tjm8874",
+  "homepage": "https://github.com/tjm8874/lean-verified-factory",
+  "repository": "https://github.com/tjm8874/lean-verified-factory",
+  "suggestedPrompts": [
+    "Bootstrap the 5 Machine Gates and Lean 4 axiom audit in this repository",
+    "Run check_all_gates.sh and summarize any deterministic gate failures",
+    "Evaluate agent efficiency and turn-loop regressions on recent transcripts"
+  ]
+}

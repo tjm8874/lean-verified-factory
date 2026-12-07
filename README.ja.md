@@ -1,0 +1,61 @@
+<p align="center">
+  <img src="assets/logo.svg" width="96" height="96" alt="Lean-Verified Auto-Improvement Factory logo" />
+</p>
+
+# Lean-Verified Auto-Improvement Factory（Lean 4 形式検証付き自動ソフトウェア改善プラグイン）
+
+**「エージェントの判断をできる限り決定論的コード（型・静的解析・テスト・Lean 4 形式証明・ABBA 統計ゲート）へ置き換え、人間がほとんど介入せずにコードベースが自律的にルールを守りながら改善し続ける仕組み」** を、任意のプロジェクトへ導入できる汎用 Antigravity プラグイン＋ツールキットとしてまとめたものです。
+
+[English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md)
+
+---
+
+## 7 層アーキテクチャ（決定論的ツール優先・プロンプト最小化）
+
+| 層 | 目的 | 本プラグインの実装 |
+| :--- | :--- | :--- |
+| **1. コードベースの形** | 不正状態を表現不能に・SSOT 化・デッドコード除去 | Prose-to-Code 規律・スリム `SKILL.md`（`< 4 KiB`） |
+| **2. 静的解析** | 実行前の欠陥・秘密情報漏洩・不変コア改変ブロック | `scripts/check_hygiene.py` / `scripts/check_immutable_core.py` |
+| **3. テスト** | ディファレンシャル・ゴールデン・独立 Surprise QA | 参照実装との厳密一致・未知 3 軸コンボの定期レッドチーム監査 |
+| **4. 形式手法** | 全入力に対する不変条件の機械証明（Lean 4） | `scripts/check_lean_axioms.py`（`sorry` / 未承認公理 / `native_decide` 全モジュール監査） |
+| **5. ランタイム** | ノイズや熱ダレを排除した統計的改善判定 | `scripts/abba_gate.py`（交互 `A-B-B-A`, `N >= 3`） |
+| **6. フィードバックループ** | 1 コマンド 5-Gate CI + Clean-Room 外部巡回 | `scripts/check_all_gates.sh` |
+| **7. エージェントの判断** | 最小限のルール／スキルと、その定量的効果測定 | `rules/AGENTS.md` + `scripts/eval_agent_efficiency.py` |
+
+---
+
+## 実証データ：LeanSonic における極めて少ない人間介入
+
+**[LeanSonic](https://github.com/tjm8874/LeanSonic)**（`v0.1.0` → `v2.19.0`、2026-11-26 〜 2026-12-07 の **11 日間**）での実測結果：
+
+- **11 日間で 91 リリース** を達成
+- **人間介入率 `0.93%`**: エージェント推論 **`19,678 ターン`**（ツール実行 `28,617 回`）に対し、人間のチャット入力はわずか **`183 回`**（**約 107.5 ターンに 1 回**、1 リリースあたり平均 `2.0 回`）
+- **不変コア保護の自律通過率 `96%`**: 直近 100 件のマージ PR のうち、公理・CI・ゴールデン改変のための `human-core-override` は **4 件（4%）** のみ
+- **自律起票比率 `79%`**: 直近 100 件のクローズ済み Issue のうち **79 件** が Clean-Room 外部巡回（MIT / Apache-2.0 リポ + arXiv）と 5 Machine Gates 契約による自律改善
+
+詳細は [examples/leansonic-case-study.md](examples/leansonic-case-study.md) を参照してください。
+
+---
+
+## クイックスタート
+
+### Antigravity プラグインとして導入
+本ディレクトリを `~/.gemini/config/plugins/lean-verified-factory/` に配置（またはシンボリックリンク）すると、スキル・ルールが一括で有効化されます。
+
+### 任意のリポジトリで 5 Machine Gates を実行
+```bash
+LEAN_SPEC_DIR=spec \
+STATIC_CMD="cargo clippy -- -D warnings" \
+DIFF_TEST_CMD="cargo test --release" \
+./scripts/check_all_gates.sh
+```
+
+### スキル・モデル変更の効果を定量評価
+```bash
+python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl
+```
+
+### ツール自身の自己テストを実行
+```bash
+python3 -m unittest discover -s tests -v
+```

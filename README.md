@@ -1,0 +1,63 @@
+<p align="center">
+  <img src="assets/logo.svg" width="96" height="96" alt="Lean-Verified Auto-Improvement Factory logo" />
+</p>
+
+# Lean-Verified Auto-Improvement Factory
+
+A general-purpose Antigravity plugin and deterministic verification toolkit for building **low-human-intervention, formally verified software improvement loops** — inspired by Lauren Tan's ("Poteto") 7-layer deterministic engineering principles and distilled from real-world production metrics in **[LeanSonic](https://github.com/tjm8874/LeanSonic)**.
+
+[日本語 README](README.ja.md) · [LeanSonic Case Study](examples/leansonic-case-study.md)
+
+---
+
+## Core Philosophy: Deterministic Code First, Agent Judgment Last
+
+Instead of relying on verbose prompts or vague "software factory" buzzwords, this plugin pushes every enforceable rule into **zero-token deterministic code** and reserves agent judgment strictly for architecture, clean-room synthesis, and debugging:
+
+| Layer | Principle | Deterministic Mechanism in This Plugin |
+| :--- | :--- | :--- |
+| **1. Codebase Shape** | Make illegal states unrepresentable; SSOT catalogs | Slim `SKILL.md` (`< 4 KiB`), Prose-to-Code discipline |
+| **2. Static Analysis** | Catch defects & leaks before running anything | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py` |
+| **3. Testing** | Differential parity, golden tests, red-team surprise QA | Reference-vs-optimized parity & untested 3-way combo QA |
+| **4. Formal Methods** | Prove invariants over *all* inputs (Lean 4) | `scripts/check_lean_axioms.py` (`0 sorry`, `0` unapproved axioms) + `lake build` |
+| **5. Runtime** | Statistical proof against noise/throttling | `scripts/abba_gate.py` (interleaved `A-B-B-A`, `N >= 3`) |
+| **6. Feedback Loop** | Single-command CI gate + clean-room scouting | `scripts/check_all_gates.sh` (5 Machine Gates) |
+| **7. Agent Judgment** | Minimal rules/skills, rigorously evaluated | `rules/AGENTS.md` + `scripts/eval_agent_efficiency.py` |
+
+---
+
+## Proof It Works: LeanSonic Real-World Autonomy Metrics
+
+In **`tjm8874/LeanSonic`** (`v0.1.0` → `v2.19.0`, 11 calendar days from `2026-11-26` to `2026-12-07`), this architecture enabled near-zero human micromanagement without sacrificing formal correctness:
+
+- **91 production releases** shipped in **11 days**
+- **0.93% human intervention rate**: only **183 human messages** across **19,678 agent reasoning turns** (**107.5 autonomous turns per human input**, ~2.0 human touches per release)
+- **96% autonomous merge rate on core guardrails**: only **4 of the latest 100 merged PRs** required `human-core-override` to touch immutable axioms/CI/goldens
+- **79% autonomously sourced backlog**: **79 of the latest 100 closed Issues** were distilled clean-room via periodic MIT/Apache-2.0 & arXiv scouting with explicit 5 Machine Gates
+
+See [examples/leansonic-case-study.md](examples/leansonic-case-study.md) for the full breakdown, including how `eval_agent_efficiency.py` caught a real model-switch regression (`read_file` loop doubling & edit density halving) from transcript data.
+
+---
+
+## Quick Start
+
+### Install as an Antigravity Plugin
+Copy or symlink this directory into `~/.gemini/config/plugins/lean-verified-factory/`, then enable it on the Customizations page.
+
+### Run the 5 Machine Gates in Any Repository
+```bash
+LEAN_SPEC_DIR=spec \
+STATIC_CMD="cargo clippy -- -D warnings" \
+DIFF_TEST_CMD="cargo test --release" \
+./scripts/check_all_gates.sh
+```
+
+### Evaluate Your Own Agent / Skill Changes
+```bash
+python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl
+```
+
+### Run Self-Tests
+```bash
+python3 -m unittest discover -s tests -v
+```
