@@ -23,6 +23,7 @@ import math
 import re
 import sqlite3
 import statistics
+import struct
 import subprocess
 import sys
 import time
@@ -41,14 +42,14 @@ ARCH_SPECS: dict[str, dict[str, Any]] = {
 }
 
 GPU_PRESETS: dict[str, dict[str, Any]] = {
-    "rtx_5060_ti": {"arch": "sm_120", "sms": 36, "vram_gb": 16, "l2_mib": 32, "dram_gbs": 448.0, "geforce_half_plain_mma": True},
-    "rtx_5070_ti": {"arch": "sm_120", "sms": 70, "vram_gb": 16, "l2_mib": 48, "dram_gbs": 896.0, "geforce_half_plain_mma": True},
-    "rtx_5080": {"arch": "sm_120", "sms": 84, "vram_gb": 16, "l2_mib": 64, "dram_gbs": 960.0, "geforce_half_plain_mma": True},
-    "rtx_5090": {"arch": "sm_120", "sms": 170, "vram_gb": 32, "l2_mib": 96, "dram_gbs": 1792.0, "geforce_half_plain_mma": True},
-    "rtx_pro_4000": {"arch": "sm_120", "sms": 70, "vram_gb": 24, "l2_mib": 48, "dram_gbs": 672.0, "geforce_half_plain_mma": False},
-    "rtx_pro_4500": {"arch": "sm_120", "sms": 82, "vram_gb": 32, "l2_mib": 64, "dram_gbs": 896.0, "geforce_half_plain_mma": False},
-    "rtx_pro_5000": {"arch": "sm_120", "sms": 110, "vram_gb": 72, "l2_mib": 96, "dram_gbs": 1344.0, "geforce_half_plain_mma": False},
-    "rtx_pro_6000": {"arch": "sm_120", "sms": 188, "vram_gb": 96, "l2_mib": 128, "dram_gbs": 1792.0, "geforce_half_plain_mma": False},
+    "rtx_5060_ti": {"arch": "sm_120", "sms": 36, "vram_gb": 16, "l2_mib": 32, "dram_gbs": 448.0, "geforce_half_plain_mma": True, "tflops": {"fp16": 45.0, "bf16": 45.0, "int8": 115.0, "fp8": 150.0, "nvfp4": 250.0}},
+    "rtx_5070_ti": {"arch": "sm_120", "sms": 70, "vram_gb": 16, "l2_mib": 48, "dram_gbs": 896.0, "geforce_half_plain_mma": True, "tflops": {"fp16": 95.0, "bf16": 95.0, "int8": 220.0, "fp8": 300.0, "nvfp4": 500.0}},
+    "rtx_5080": {"arch": "sm_120", "sms": 84, "vram_gb": 16, "l2_mib": 64, "dram_gbs": 960.0, "geforce_half_plain_mma": True, "tflops": {"fp16": 112.0, "bf16": 112.0, "int8": 260.0, "fp8": 360.0, "nvfp4": 600.0}},
+    "rtx_5090": {"arch": "sm_120", "sms": 170, "vram_gb": 32, "l2_mib": 96, "dram_gbs": 1792.0, "geforce_half_plain_mma": True, "tflops": {"fp16": 190.0, "bf16": 190.0, "int8": 480.0, "fp8": 650.0, "nvfp4": 1100.0}},
+    "rtx_pro_4000": {"arch": "sm_120", "sms": 70, "vram_gb": 24, "l2_mib": 48, "dram_gbs": 672.0, "geforce_half_plain_mma": False, "tflops": {"fp16": 150.0, "bf16": 150.0, "int8": 190.0, "fp8": 235.0, "nvfp4": 380.0}},
+    "rtx_pro_4500": {"arch": "sm_120", "sms": 82, "vram_gb": 32, "l2_mib": 64, "dram_gbs": 896.0, "geforce_half_plain_mma": False, "tflops": {"fp16": 190.0, "bf16": 190.0, "int8": 205.0, "fp8": 255.0, "nvfp4": 420.0}},
+    "rtx_pro_5000": {"arch": "sm_120", "sms": 110, "vram_gb": 72, "l2_mib": 96, "dram_gbs": 1344.0, "geforce_half_plain_mma": False, "tflops": {"fp16": 225.0, "bf16": 225.0, "int8": 250.0, "fp8": 310.0, "nvfp4": 510.0}},
+    "rtx_pro_6000": {"arch": "sm_120", "sms": 188, "vram_gb": 96, "l2_mib": 128, "dram_gbs": 1792.0, "geforce_half_plain_mma": False, "tflops": {"fp16": 400.0, "bf16": 400.0, "int8": 440.0, "fp8": 550.0, "nvfp4": 900.0}},
 }
 
 GPU_ALIASES: dict[str, str] = {
@@ -66,6 +67,235 @@ GPU_ALIASES: dict[str, str] = {
 
 TIER_ORDER = {"P0_BLOCKER": 0, "P1_HIGH": 1, "P2_MEDIUM": 2}
 DEFAULT_SATURATION_PCT = 85.0
+
+# Effective bits per element (including typical block-scale overhead) for bandwidth-bound ceiling shifts
+EFFECTIVE_BITS: dict[str, float] = {
+    "fp32": 32.0,
+    "bf16": 16.0,
+    "fp16": 16.0,
+    "int8": 8.5,   # int8 + block/channel scale
+    "fp8": 8.5,    # e4m3 + block/tensor scale
+    "nvfp4": 4.5,  # packed e2m1 (4b) + fp8 scale per 16 elems (0.5b)
+    "flist3": 3.2,
+}
+
+PRECISION_RANK: dict[str, int] = {
+    "fp32": 5,
+    "bf16": 4,
+    "fp16": 4,
+    "fp8": 3,
+    "int8": 3,
+    "nvfp4": 2,
+    "flist3": 1,
+}
+
+
+def inspect_source_precision(weights_dir: Path | None, explicit_spec: str | None) -> dict[str, Any]:
+    """Determine ground-truth master data precision per module role (`moe`, `ple`, `attn`, `gdn`, `hc`, `default`).
+
+    Reads `config.json`, `hf_quant_config.json`, and `.safetensors` JSON headers (first KB only, zero weight reads)
+    when `--weights-dir` is supplied, overlaid with `--source-precision` (e.g. `nvfp4` or `moe=nvfp4,ple=fp8,default=bf16`).
+    """
+    profile: dict[str, Any] = {
+        "roles": {"default": "bf16"},
+        "protected_modules": [],
+        "detected_from": [],
+    }
+
+    if weights_dir and weights_dir.is_dir():
+        for cfg_name in ("config.json", "hf_quant_config.json", "quantize_config.json"):
+            cp = weights_dir / cfg_name
+            if not cp.is_file():
+                continue
+            try:
+                cfg = json.loads(cp.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            profile["detected_from"].append(cfg_name)
+            qcfg = cfg.get("quantization_config") or cfg.get("quantization") or cfg
+            qalgo = str(qcfg.get("quant_algo") or qcfg.get("quant_method") or qcfg.get("format") or "").lower()
+            if "nvfp4" in qalgo or "fp4" in qalgo:
+                profile["roles"]["moe"] = "nvfp4"
+                profile["roles"].setdefault("default", "bf16")
+            elif "fp8" in qalgo:
+                profile["roles"]["moe"] = "fp8"
+                profile["roles"]["default"] = "fp8"
+            elif "int8" in qalgo:
+                profile["roles"]["default"] = "int8"
+
+            not_conv = (
+                qcfg.get("modules_to_not_convert")
+                or qcfg.get("ignore")
+                or qcfg.get("exclude_modules")
+                or []
+            )
+            if isinstance(not_conv, list):
+                for item in not_conv:
+                    s = str(item).lower()
+                    profile["protected_modules"].append(s)
+                    if any(k in s for k in ("attn", "qsa")):
+                        profile["roles"]["attn"] = "bf16"
+                    if any(k in s for k in ("linear_attn", "gdn", "ssm")):
+                        profile["roles"]["gdn"] = "bf16"
+                    if "hyper_connection" in s or ".hc" in s:
+                        profile["roles"]["hc"] = "bf16"
+                    if "shared_expert" in s:
+                        profile["roles"]["shared_expert"] = "bf16"
+                    if "lm_head" in s:
+                        profile["roles"]["lm_head"] = "bf16"
+
+        # Fast safetensors header probe (reads ONLY 8-byte header length + JSON metadata, < 1 ms)
+        for sf in sorted(weights_dir.glob("*.safetensors"))[:4]:
+            try:
+                with sf.open("rb") as f:
+                    hdr_len_bytes = f.read(8)
+                    if len(hdr_len_bytes) < 8:
+                        continue
+                    hdr_len = struct.unpack("<Q", hdr_len_bytes)[0]
+                    if hdr_len <= 0 or hdr_len > 32 * 1024 * 1024:
+                        continue
+                    hdr = json.loads(f.read(hdr_len).decode("utf-8", errors="replace"))
+            except Exception:
+                continue
+            profile["detected_from"].append(sf.name)
+            for tname, meta in hdr.items():
+                if tname == "__metadata__" or not isinstance(meta, dict):
+                    continue
+                tl = tname.lower()
+                dt = str(meta.get("dtype") or "").upper()
+                shape = meta.get("shape") or []
+                if "weight_scale_2" in tl or ("experts" in tl and dt == "U8" and "scale" not in tl):
+                    profile["roles"]["moe"] = "nvfp4"
+                elif ("ngram" in tl or "ple" in tl) and dt in {"F8_E4M3", "U8", "I8"}:
+                    profile["roles"]["ple"] = "fp8"
+                elif ("experts" in tl) and dt == "F8_E4M3" and profile["roles"].get("moe") != "nvfp4":
+                    profile["roles"]["moe"] = "fp8"
+                elif any(k in tl for k in ("self_attn", "qsa")) and dt in {"BF16", "F16"} and shape:
+                    profile["roles"].setdefault("attn", "bf16" if dt == "BF16" else "fp16")
+
+    if explicit_spec:
+        profile["detected_from"].append("--source-precision")
+        for tok in explicit_spec.split(","):
+            tok = tok.strip().lower()
+            if not tok:
+                continue
+            if "=" in tok:
+                rk, rv = tok.split("=", 1)
+                profile["roles"][rk.strip()] = rv.strip()
+            else:
+                profile["roles"]["default"] = tok
+
+    profile["protected_modules"] = sorted(set(profile["protected_modules"]))
+    return profile
+
+
+def resolve_kernel_source_precision(kname: str, src_profile: dict[str, Any]) -> tuple[str, bool]:
+    """Return `(source_dtype, is_protected_unquantized)` for a kernel based on its subsystem role."""
+    kl = kname.lower()
+    roles = src_profile.get("roles", {})
+    prot = src_profile.get("protected_modules", [])
+
+    role = "default"
+    if any(k in kl for k in ("moe", "expert", "routed")):
+        role = "moe"
+    elif any(k in kl for k in ("ple", "engram", "ngram")):
+        role = "ple"
+    elif "shared" in kl:
+        role = "shared_expert"
+    elif any(k in kl for k in ("qsa", "attn", "flash", "mha", "gqa")):
+        role = "attn"
+    elif any(k in kl for k in ("gdn", "ssm", "delta")):
+        role = "gdn"
+    elif "hc_" in kl or "_hc" in kl or "hyper" in kl:
+        role = "hc"
+    elif "lm_head" in kl or "logits" in kl:
+        role = "lm_head"
+
+    src_dt = roles.get(role, roles.get("default", "bf16"))
+    is_prot = any(
+        (role == "attn" and any(x in p for x in ("attn", "qsa")))
+        or (role == "gdn" and any(x in p for x in ("linear_attn", "gdn", "ssm")))
+        or (role == "hc" and ("hyper_connection" in p or "hc" in p))
+        or (role == "shared_expert" and "shared_expert" in p)
+        or (role == "lm_head" and "lm_head" in p)
+        for p in prot
+    )
+    return src_dt, is_prot
+
+
+def derive_precision_gate(
+    source_dt: str,
+    exec_dt: str,
+    target_dt: str,
+    is_protected: bool = False,
+) -> dict[str, Any]:
+    """Derive the mandatory verification gate anchored strictly to the ORIGINAL master data precision (`source_dt`)."""
+    s = source_dt.lower()
+    e = exec_dt.lower()
+    t = target_dt.lower()
+    s_rank = PRECISION_RANK.get(s, 4)
+    t_rank = PRECISION_RANK.get(t, 2)
+
+    # Case 1: Target matches original source data precision (eliminating wasteful runtime upcast, e.g. NVFP4 weights run as FP8/BF16 -> native NVFP4)
+    if s == t:
+        return {
+            "track": "LOSSLESS_0ULP",
+            "gate_type": "EXACT_0ULP_VS_SOURCE",
+            "reference_precision": s,
+            "max_kld_delta": 0.0,
+            "double_quant_warning": False,
+            "protected_warning": False,
+            "gate_summary": f"Source data is already `{s.upper()}`: eliminating `{e.upper()}` intermediate expansion is lossless -> require `0-ULP` exact parity against `{s.upper()}` reference (`max_kld_delta = 0.0`).",
+        }
+
+    # Case 2: Source is lower-bit than target (e.g. `NVFP4 -> FP8` or `NVFP4 -> BF16` on-the-fly TC path)
+    # E2M1 significands are an exact subset of E4M3/BF16; reference MUST remain the `NVFP4` source (do NOT allow sloppy KLD drift!).
+    if s_rank < t_rank:
+        exact_mantissa = (s == "nvfp4" and t in {"fp8", "bf16", "fp16", "fp32"}) or (s in {"fp8", "int8"} and t in {"bf16", "fp16", "fp32"})
+        max_kld = 0.0 if t in {"bf16", "fp16", "fp32"} else 0.0005
+        gate_t = "EXACT_0ULP_VS_SOURCE" if max_kld == 0.0 else "BOUNDED_SCALE_COMPOSE_KLD_VS_SOURCE"
+        return {
+            "track": "LOSSLESS_0ULP" if max_kld == 0.0 else "STRUCTURAL_PRECISION_SHIFT",
+            "gate_type": gate_t,
+            "reference_precision": s,
+            "max_kld_delta": max_kld,
+            "double_quant_warning": False,
+            "protected_warning": False,
+            "gate_summary": (
+                f"Upcast `{s.upper()} -> {t.upper()}` (origin is `{s.upper()}`"
+                + (", E2M1 mantissa exact in E4M3/BF16" if exact_mantissa else "")
+                + f"): anchor gate strictly to `{s.upper()}` source (`0-ULP` if scales stay split; `ΔKLD <= {max_kld}` if block scales are re-quantized)."
+            ),
+        }
+
+    # Case 3: Downcasting below original master precision (`s_rank > t_rank`)
+    double_quant = s in {"fp8", "int8"} and t in {"nvfp4", "flist3"}
+    if s in {"bf16", "fp16", "fp32"} and t in {"fp8", "int8"}:
+        max_kld = 0.0015
+    elif double_quant:
+        max_kld = 0.0035
+    else:
+        max_kld = 0.0050
+
+    if is_protected:
+        # Sensitive layer listed in `modules_to_not_convert` -> tighten KLD gate 2.5x!
+        max_kld = round(max_kld / 2.5, 4)
+
+    notes = [f"anchor `eval-kld` to original `{s.upper()}` master (`ΔKLD <= {max_kld}`)"]
+    if double_quant:
+        notes.append(f"DOUBLE_QUANT_WARNING (`{s.upper()} -> {t.upper()}` compounds rounding; prefer quantizing from `{ 'BF16' }` master if available)")
+    if is_protected:
+        notes.append("PROTECTED_SENSITIVE_MODULE (`modules_to_not_convert`: require layer-selective KLD & long-context Needle pass)")
+
+    return {
+        "track": "STRUCTURAL_PRECISION_SHIFT",
+        "gate_type": "KLD_BOUNDED_VS_SOURCE",
+        "reference_precision": s,
+        "max_kld_delta": max_kld,
+        "double_quant_warning": double_quant,
+        "protected_warning": is_protected,
+        "gate_summary": "; ".join(notes),
+    }
 
 NCU_DRAM_KEYS = {
     "dram__throughput.avg.pct_of_peak_sustained_elapsed",
@@ -215,7 +445,7 @@ def parse_sass_and_resources(binary: str | None, sass_file: str | None, res_file
         "regs": 0, "smem_static": 0, "stack": 0, "spill_stores": 0, "spill_loads": 0,
         "call_rel_noinc": 0, "stl_ldl": 0, "odd_ur_ldgsts": 0,
         "plain_fp_mma": 0, "blockscale_mma": 0, "narrow_ldg": 0, "wide_ldg": 0,
-        "pdl_ops": 0,
+        "pdl_ops": 0, "hmma_fp16": 0, "imma_int8": 0, "qmma_fp8": 0, "omma_fp4": 0,
     })
 
     cur_fn: str | None = None
@@ -268,11 +498,53 @@ def parse_sass_and_resources(binary: str | None, sass_file: str | None, res_file
             elif re.search(r"\.(?:128|256)(?:\.|$)", op):
                 d["wide_ldg"] += 1
         if "MMA" in op and not op.startswith("MMAC"):
-            if op.startswith(("OMMA", "UTCQMMA", "UTCOMMA")) or "MX" in op or "BLOCK" in op:
+            if op.startswith(("OMMA", "UTCOMMA")) or "FP4" in op or "F4" in op:
+                d["omma_fp4"] += 1
                 d["blockscale_mma"] += 1
-            elif op.startswith(("HMMA", "QMMA")):
-                d["plain_fp_mma"] += 1
+            elif op.startswith(("IMMA", "IGMMA", "UTCIMMA")):
+                d["imma_int8"] += 1
+            elif op.startswith(("QMMA", "QGMMA", "UTCQMMA")):
+                d["qmma_fp8"] += 1
+                if "MX" in op or "BLOCK" in op or op.startswith("UTCQMMA"):
+                    d["blockscale_mma"] += 1
+                else:
+                    d["plain_fp_mma"] += 1
+            elif op.startswith(("HMMA", "HGMMA", "UTCHMMA")):
+                d["hmma_fp16"] += 1
+                if "MX" in op or "BLOCK" in op:
+                    d["blockscale_mma"] += 1
+                else:
+                    d["plain_fp_mma"] += 1
     return dict(info)
+
+
+def infer_kernel_exec_precision(kname: str, sst: dict[str, Any] | None) -> str | None:
+    """Infer the active execution operand precision of a compute/bandwidth kernel from SASS + name."""
+    kl = kname.lower()
+    if sst:
+        if sst.get("omma_fp4", 0) > 0:
+            return "nvfp4"
+        if sst.get("qmma_fp8", 0) > 0:
+            return "fp8"
+        if sst.get("imma_int8", 0) > 0:
+            return "int8"
+        if sst.get("hmma_fp16", 0) > 0:
+            return "bf16" if "bf16" in kl else "fp16"
+    if any(t in kl for t in ("nvfp4", "fp4", "mxf4", "e2m1")):
+        return "nvfp4"
+    if "flist" in kl or "3bpw" in kl:
+        return "flist3"
+    if any(t in kl for t in ("fp8", "mxf8", "e4m3", "w8a8_fp8")):
+        return "fp8"
+    if any(t in kl for t in ("int8", "i8", "q8", "w8a8")):
+        return "int8"
+    if "bf16" in kl:
+        return "bf16"
+    if "fp16" in kl or "f16" in kl:
+        return "fp16"
+    if "fp32" in kl or "f32" in kl:
+        return "fp32"
+    return None
 
 
 def parse_nsys_sqlite(
@@ -347,7 +619,7 @@ def parse_nsys_sqlite(
         "grids": Counter(), "threads": 128, "in_graph": 0, "out_graph": 0,
         "durations_ns": [],
     })
-    by_stream: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
+    by_stream: dict[int, list[tuple[int, int, str, int]]] = defaultdict(list)
     total_kernel_ns = 0
 
     for kname, s_ns, e_ns, regs, s_smem, d_smem, grid, threads, stream_id, graph_id in raw_rows:
@@ -358,6 +630,7 @@ def parse_nsys_sqlite(
         dur = max(0, ce - cs)
         sname = short_kernel_name(str(kname))
         total_kernel_ns += dur
+        gid = int(graph_id or 0)
         st = kernels[sname]
         st["full_name"] = str(kname)
         st["ns"] += dur
@@ -368,25 +641,40 @@ def parse_nsys_sqlite(
         st["dynamic_smem"] = max(st["dynamic_smem"], int(d_smem or 0))
         st["grids"][int(grid or 1)] += 1
         st["threads"] = int(threads or 128)
-        if int(graph_id or 0) != 0:
+        if gid != 0:
             st["in_graph"] += 1
         else:
             st["out_graph"] += 1
-        by_stream[int(stream_id or 0)].append((cs, ce, sname))
+        by_stream[int(stream_id or 0)].append((cs, ce, sname, gid))
 
-    # Detect back-to-back micro-kernel pairs & inter-kernel launch/drain gaps on each stream
+    # Detect back-to-back micro-kernel pairs, raw non-graph dispatch gaps, and fragmented multi-graph boundary gaps
     micro_pair_bubbles_ns: Counter[tuple[str, str]] = Counter()
     micro_pair_counts: Counter[tuple[str, str]] = Counter()
+    raw_non_graph_launches = 0
+    raw_non_graph_gap_ns = 0
+    graph_segment_transitions = 0
+    graph_boundary_gap_ns = 0
+
     for _sid, evs in by_stream.items():
+        for s_ev, e_ev, _n_ev, g_ev in evs:
+            if g_ev == 0:
+                raw_non_graph_launches += 1
         for i in range(len(evs) - 1):
-            s1, e1, n1 = evs[i]
-            s2, e2, n2 = evs[i + 1]
+            s1, e1, n1, g1 = evs[i]
+            s2, e2, n2, g2 = evs[i + 1]
             d1 = e1 - s1
             d2 = e2 - s2
             gap = max(0, s2 - e1)
             if (d1 < 10_000 or d2 < 10_000) and gap <= 50_000:
                 micro_pair_bubbles_ns[(n1, n2)] += gap + min(1500, min(d1, d2) // 2)
                 micro_pair_counts[(n1, n2)] += 1
+            # Host-launch dispatch idle gap between raw non-graph launches (<= 250 us excludes intentional idle waits)
+            if g1 == 0 and g2 == 0 and gap <= 250_000:
+                raw_non_graph_gap_ns += gap
+            # Fragmentation gap between distinct CUDA Graph segments or Graph <-> raw host detours
+            if (g1 != g2) and (g1 != 0 or g2 != 0) and gap <= 500_000:
+                graph_segment_transitions += 1
+                graph_boundary_gap_ns += gap
 
     memcpy_stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"count": 0, "ns": 0, "bytes": 0})
     if "CUPTI_ACTIVITY_KIND_MEMCPY" in tables:
@@ -424,6 +712,10 @@ def parse_nsys_sqlite(
         "kernels": dict(kernels),
         "micro_pair_bubbles_ns": micro_pair_bubbles_ns,
         "micro_pair_counts": micro_pair_counts,
+        "raw_non_graph_launches": raw_non_graph_launches,
+        "raw_non_graph_gap_ns": raw_non_graph_gap_ns,
+        "graph_segment_transitions": graph_segment_transitions,
+        "graph_boundary_gap_ns": graph_boundary_gap_ns,
         "memcpy": dict(memcpy_stats),
         "memset": memset_stats,
     }
@@ -438,6 +730,39 @@ def match_sass_entry(kname: str, sass_map: dict[str, dict[str, Any]]) -> dict[st
     return None
 
 
+def compute_precision_ceiling_shift(
+    kname: str,
+    per_step_us: float,
+    exec_dt: str,
+    target_dt: str,
+    gpu: dict[str, Any],
+    ncu: dict[str, float] | None,
+) -> tuple[float, str]:
+    """Compute structural time savings `us/step` from shifting operand/KV data representation `exec_dt -> target_dt`."""
+    kl = kname.lower()
+    if ncu is not None:
+        is_mem_bound = ncu["dram_pct"] >= ncu["compute_pct"]
+    else:
+        is_mem_bound = any(t in kl for t in ("gemv", "decode", "qsa", "kv", "attn", "moe_decode")) and "prefill" not in kl
+
+    if is_mem_bound:
+        b_now = EFFECTIVE_BITS.get(exec_dt, 16.0)
+        b_new = EFFECTIVE_BITS.get(target_dt, 4.5)
+        if b_new >= b_now:
+            return (0.0, "memory_bound")
+        # Account for ~88% of kernel time scaling linearly with byte traffic (remaining ~12% fixed address/epilogue overhead)
+        frac_saved = (1.0 - (b_new / b_now)) * 0.88
+        return (per_step_us * frac_saved, f"memory-bound byte ratio {b_now:.1f}b -> {b_new:.1f}b")
+    else:
+        tflops_map = gpu.get("tflops", {})
+        tf_now = tflops_map.get(exec_dt)
+        tf_new = tflops_map.get(target_dt)
+        if not tf_now or not tf_new or tf_new <= tf_now:
+            return (0.0, "compute_bound")
+        frac_saved = (1.0 - (tf_now / tf_new)) * 0.85
+        return (per_step_us * frac_saved, f"compute-bound TC rate {tf_now:.0f} -> {tf_new:.0f} TFLOPS")
+
+
 def build_findings(
     nsys: dict[str, Any] | None,
     sass_map: dict[str, dict[str, Any]],
@@ -446,13 +771,17 @@ def build_findings(
     steps: int,
     ncu_map: dict[str, dict[str, float]] | None = None,
     saturation_pct: float = DEFAULT_SATURATION_PCT,
+    src_profile: dict[str, Any] | None = None,
+    target_precision: str = "nvfp4",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     findings: list[dict[str, Any]] = []
     saturated_skipped: list[dict[str, Any]] = []
     ncu_data = ncu_map or {}
+    source_prof = src_profile or {"roles": {"default": "bf16"}, "protected_modules": [], "detected_from": []}
     arch = gpu["arch"]
     sms = gpu["sms"]
     norm_steps = max(1, steps)
+    tgt_dt = target_precision.lower().strip()
 
     kernels = nsys["kernels"] if nsys else {}
     # Also ensure SASS-only audits work even before an Nsys trace is provided
@@ -527,6 +856,70 @@ def build_findings(
                         "and replace `cp.async...L2::cache_hint` with `ld.global.nc` to avoid odd-UR miscompile."
                     ),
                 })
+
+        # Structural Axis A: Precision / Data-Representation Ceiling Shift (evaluated EVEN ON >=85% SATURATED KERNELS!)
+        exec_dt = infer_kernel_exec_precision(kname, sst)
+        kl_check = kname.lower()
+        is_weight_or_kv_heavy = (
+            any(t in kl_check for t in ("gemm", "gemv", "moe", "expert", "qsa", "attn", "kv", "linear", "proj", "head", "up", "down", "gate"))
+            or bool(sst and (sst["plain_fp_mma"] + sst["blockscale_mma"] + sst["imma_int8"] > 0))
+        )
+        if exec_dt and is_weight_or_kv_heavy and exec_dt != tgt_dt and (kst is None or per_step_us >= 2.0):
+            src_dt, is_prot = resolve_kernel_source_precision(kname, source_prof)
+            gate_info = derive_precision_gate(src_dt, exec_dt, tgt_dt, is_protected=is_prot)
+            base_us = per_step_us if kst else 20.0
+            shift_save_us, regime_desc = compute_precision_ceiling_shift(kname, base_us, exec_dt, tgt_dt, gpu, ncu)
+            # Also handle requested upcast analysis (e.g. `--target-precision fp8` when `exec_dt == nvfp4` for Prefill FP8 TC path)
+            if shift_save_us >= 1.5 or (src_dt != exec_dt and tgt_dt == src_dt and base_us >= 2.0):
+                if shift_save_us < 1.5:
+                    shift_save_us = base_us * 0.25
+                cat_name = (
+                    "SOURCE_NATIVE_PRECISION_RESTORE"
+                    if gate_info["track"] == "LOSSLESS_0ULP"
+                    else f"STRUCTURAL_PRECISION_SHIFT_TO_{tgt_dt.upper()}"
+                )
+                findings.append({
+                    "tier": "P1_HIGH",
+                    "track": gate_info["track"],
+                    "category": cat_name,
+                    "target": kname,
+                    "est_save_us_per_step": round(shift_save_us, 2),
+                    "precision_transition": {"source": src_dt, "current_exec": exec_dt, "target": tgt_dt},
+                    "precision_gate": gate_info,
+                    "evidence": (
+                        f"Executes in `{exec_dt.upper()}` ({base_us:.1f} us/step"
+                        + (f", eta={100*eta:.1f}%" if eta is not None else "")
+                        + f") while master source data is `{src_dt.upper()}`; shifting `{exec_dt.upper()} -> {tgt_dt.upper()}` lowers physical floor via {regime_desc}"
+                    ),
+                    "prescription": (
+                        f"Convert `{kname}` data/compute path from `{exec_dt.upper()}` to `{tgt_dt.upper()}`. "
+                        f"Mandatory Gate: {gate_info['gate_summary']}"
+                    ),
+                })
+
+        # Structural Axis C: Standalone Quantize / Dequantize / Cast / Pack / Transpose Pass Elimination
+        is_standalone_conv = (
+            any(t in kl_check for t in ("dequant", "quant_act", "prequant", "repack", "transpose", "cast_fp", "upcast", "pack_kv"))
+            and not any(t in kl_check for t in ("gemm", "gemv", "attn", "moe"))
+        )
+        if kst and is_standalone_conv and per_step_us >= 1.5:
+            src_dt, _ = resolve_kernel_source_precision(kname, source_prof)
+            findings.append({
+                "tier": "P1_HIGH",
+                "track": "LOSSLESS_0ULP",
+                "category": "STRUCTURAL_ELIMINATE_CONVERSION_PASS",
+                "target": kname,
+                "est_save_us_per_step": round(per_step_us * 0.90, 2),
+                "precision_gate": {
+                    "track": "LOSSLESS_0ULP",
+                    "gate_type": "EXACT_0ULP_VS_SOURCE",
+                    "reference_precision": src_dt,
+                    "max_kld_delta": 0.0,
+                    "gate_summary": f"In-place fusion must preserve `0-ULP` parity against `{src_dt.upper()}` source.",
+                },
+                "evidence": f"Standalone data-conversion kernel consumes {per_step_us:.1f} us/step + extra DRAM round-trip ({calls} calls)",
+                "prescription": f"Eliminate standalone `{kname}` by fusing conversion/packing in-register into the producer epilogue or consumer prologue (`0-ULP`).",
+            })
 
         # Roofline Saturation Gate: automatically skip internal micro-tuning on >= 85% saturated kernels!
         if ncu is not None and ncu["peak_pct"] >= saturation_pct:
@@ -673,7 +1066,51 @@ def build_findings(
                 ),
             })
 
-    # Rule 4 (Feedback #1): P1 Back-to-Back Micro-Kernel Launch Storm — skip edges already using SASS GRIDDEPCONTROL (PDL)!
+    # Structural Axis B: Whole-Loop CUDA Graph Capture & Fragmented Multi-Graph Consolidation
+    if nsys:
+        if not nsys["any_graph_seen"] and nsys["raw_non_graph_launches"] >= max(8, norm_steps * 4):
+            launches_per_step = nsys["raw_non_graph_launches"] / norm_steps
+            measured_gap_us = (nsys["raw_non_graph_gap_ns"] / 1000.0) / norm_steps
+            # Graph replay saves ~80% of host-launch inter-kernel gaps + ~0.8 us/node driver dispatch overhead
+            graph_save_us = measured_gap_us * 0.80 + launches_per_step * 0.8
+            if graph_save_us >= 3.0:
+                findings.append({
+                    "tier": "P1_HIGH",
+                    "track": "LOSSLESS_0ULP",
+                    "category": "STRUCTURAL_CUDA_GRAPH_CAPTURE",
+                    "target": f"whole_step_loop ({launches_per_step:.0f} raw launches/step)",
+                    "est_save_us_per_step": round(graph_save_us, 2),
+                    "evidence": (
+                        f"0% CUDA Graph coverage: {nsys['raw_non_graph_launches']} raw host launches "
+                        f"({launches_per_step:.1f}/step) with {measured_gap_us:.1f} us/step measured inter-kernel host dispatch idle gaps"
+                    ),
+                    "prescription": (
+                        "Capture the steady-state decode/verify step into a pre-captured CUDA Graph "
+                        "(store dynamic positions/routing pointers in fixed device-resident metadata buffers; `0-ULP`)."
+                    ),
+                })
+        elif nsys["any_graph_seen"] and (nsys["graph_segment_transitions"] / norm_steps) >= 2.0:
+            trans_per_step = nsys["graph_segment_transitions"] / norm_steps
+            b_gap_us = (nsys["graph_boundary_gap_ns"] / 1000.0) / norm_steps
+            cons_save_us = b_gap_us * 0.85 + trans_per_step * 1.2
+            if cons_save_us >= 2.0:
+                findings.append({
+                    "tier": "P1_HIGH",
+                    "track": "LOSSLESS_0ULP",
+                    "category": "STRUCTURAL_CUDA_GRAPH_CONSOLIDATION",
+                    "target": f"fragmented_graphs ({trans_per_step:.1f} transitions/step)",
+                    "est_save_us_per_step": round(cons_save_us, 2),
+                    "evidence": (
+                        f"Step execution splits across {trans_per_step:.1f} graph/host boundaries per step "
+                        f"with {b_gap_us:.1f} us/step boundary drain+relaunch gaps"
+                    ),
+                    "prescription": (
+                        "Consolidate fragmented sub-graphs and intervening host/raw detours into a single end-to-end CUDA Graph "
+                        "(replace mid-step host DtoH syncs with device-side metadata / mapped pinned writes; `0-ULP`)."
+                    ),
+                })
+
+    #Rule 4 (Feedback #1): P1 Back-to-Back Micro-Kernel Launch Storm — skip edges already using SASS GRIDDEPCONTROL (PDL)!
     if nsys:
         for (k1, k2), b_ns in nsys["micro_pair_bubbles_ns"].most_common(12):
             s1 = match_sass_entry(k1, sass_map)
@@ -728,7 +1165,16 @@ def build_findings(
                     "prescription": advice,
                 })
 
-    findings.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["est_save_us_per_step"], x["target"]))
+    for f in findings:
+        f.setdefault("track", "LOSSLESS_0ULP")
+        f.setdefault("precision_gate", {
+            "track": "LOSSLESS_0ULP",
+            "gate_type": "EXACT_0ULP",
+            "reference_precision": source_prof.get("roles", {}).get("default", "bf16"),
+            "max_kld_delta": 0.0,
+            "gate_summary": "Require `0-ULP` bit-exact greedy parity.",
+        })
+    findings.sort(key=lambda x: (0 if x["track"] == "LOSSLESS_0ULP" else 1, TIER_ORDER[x["tier"]], -x["est_save_us_per_step"], x["target"]))
     for idx, f in enumerate(findings, 1):
         f["id"] = f"OPT_{idx:02d}"
         f["status"] = "PENDING"
@@ -758,9 +1204,17 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print("Error: provide --sqlite and/or (--binary | --sass-file / --res-file).", file=sys.stderr)
         return 1
 
+    w_dir = Path(args.weights_dir) if getattr(args, "weights_dir", None) else None
+    src_prof = inspect_source_precision(w_dir, getattr(args, "source_precision", None))
+    tgt_prec = getattr(args, "target_precision", None) or "nvfp4"
+
     steps = infer_steps(nsys, args.steps)
     sat_pct = getattr(args, "saturation_pct", DEFAULT_SATURATION_PCT)
-    items, saturated_skipped = build_findings(nsys, sass_map, gpu_key, gpu, steps, ncu_map=ncu_map, saturation_pct=sat_pct)
+    items, saturated_skipped = build_findings(
+        nsys, sass_map, gpu_key, gpu, steps,
+        ncu_map=ncu_map, saturation_pct=sat_pct,
+        src_profile=src_prof, target_precision=tgt_prec,
+    )
 
     ledger = {
         "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -769,6 +1223,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         "sms": gpu["sms"],
         "steps_normalized": steps,
         "saturation_pct": sat_pct,
+        "source_precision_profile": src_prof,
+        "target_precision": tgt_prec,
         "plateau_limit": args.plateau_limit,
         "consecutive_noise_rejections": 0,
         "total_kernel_us_per_step": round((nsys["total_kernel_ns"] / 1000.0) / steps, 2) if nsys else None,
@@ -784,33 +1240,48 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(json.dumps(ledger, ensure_ascii=False, indent=2))
     else:
         print(f"=== CUDA_NEXT SCAN COMPLETE ({gpu_key}, {gpu['sms']} SMs, steps={steps}) ===")
+        print(f"Master Source Precision: {src_prof['roles']} (protected={len(src_prof['protected_modules'])})")
         if saturated_skipped:
-            print(f"Skipped {len(saturated_skipped)} near-Roofline saturated kernels (>={sat_pct:.0f}%):")
+            print(f"Skipped intra-kernel tuning on {len(saturated_skipped)} near-Roofline kernels (>={sat_pct:.0f}%):")
             for sk in saturated_skipped:
                 print(f"  [SKIP_SATURATED] {sk['target']} ({sk['per_step_us']:.1f} us/step, eta={100*sk['eta']:.1f}%, slack={sk['remaining_slack_us']:.1f} us)")
-        print(f"Ledger saved: {ledger_path} ({len(items)} unsaturated actionable items ranked by Slack = Nsys_us * (1 - eta))")
-        for it in items[:8]:
-            print(f"  [{it['id']}] {it['tier']:10} | ~{it['est_save_us_per_step']:6.1f} us/step | {it['category']:28} | {it['target']}")
+        print(f"Ledger saved: {ledger_path} ({len(items)} items: lossless + structural ceiling shifts)")
+        for it in items[:10]:
+            trk = "0-ULP" if it.get("track") == "LOSSLESS_0ULP" else f"KLD<={it['precision_gate']['max_kld_delta']}"
+            print(f"  [{it['id']}] {it['tier']:10} | {trk:11} | ~{it['est_save_us_per_step']:6.1f} us/step | {it['category']:36} | {it['target']}")
         print("\nRun `cuda_next.py next --ledger " + str(ledger_path) + "` to get your single next assignment.")
     return 0
 
 
-def pick_next_item(ledger: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+def pick_next_item(ledger: dict[str, Any], allow_precision_shift: bool = False) -> tuple[str, dict[str, Any] | None]:
     if ledger.get("consecutive_noise_rejections", 0) >= ledger.get("plateau_limit", 3):
         return ("STOP_PLATEAU_REACHED", None)
+
+    def eligible(it: dict[str, Any]) -> bool:
+        return allow_precision_shift or (it.get("track", "LOSSLESS_0ULP") == "LOSSLESS_0ULP")
+
     for it in ledger.get("items", []):
-        if it["status"] == "IN_PROGRESS":
+        if it["status"] == "IN_PROGRESS" and eligible(it):
             return ("ACTION_REQUIRED", it)
     for it in ledger.get("items", []):
-        if it["status"] == "PENDING":
+        if it["status"] == "PENDING" and eligible(it):
             return ("ACTION_REQUIRED", it)
+
+    if not allow_precision_shift:
+        has_shift = any(
+            it["status"] in {"PENDING", "IN_PROGRESS"} and it.get("track") == "STRUCTURAL_PRECISION_SHIFT"
+            for it in ledger.get("items", [])
+        )
+        if has_shift:
+            return ("STOP_LOSSLESS_EXHAUSTED_PRECISION_SHIFTS_AVAILABLE", None)
     return ("STOP_ALL_ITEMS_EXHAUSTED", None)
 
 
 def cmd_next(args: argparse.Namespace) -> int:
     ledger_path = Path(args.ledger)
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-    state, item = pick_next_item(ledger)
+    allow_shift = bool(getattr(args, "allow_precision_shift", False))
+    state, item = pick_next_item(ledger, allow_precision_shift=allow_shift)
 
     if item is not None and item["status"] == "PENDING":
         item["status"] = "IN_PROGRESS"
@@ -823,16 +1294,21 @@ def cmd_next(args: argparse.Namespace) -> int:
 
     if item is None:
         print(f"=== DIRECTIVE: {state} ===")
-        print("Stop modifying kernels. Export `cuda_next.py status --ledger " + str(ledger_path) + "` into your benchmark report.")
+        if state == "STOP_LOSSLESS_EXHAUSTED_PRECISION_SHIFTS_AVAILABLE":
+            print("All 0-ULP lossless items are done. Pass `--allow-precision-shift` to work on source-anchored KLD-gated precision shifts.")
+        else:
+            print("Stop modifying kernels. Export `cuda_next.py status --ledger " + str(ledger_path) + "` into your benchmark report.")
         return 0
 
-    print(f"=== NEXT SINGLE CUDA ACTION [{item['id']}] ({item['tier']}) ===")
+    pg = item.get("precision_gate", {})
+    print(f"=== NEXT SINGLE CUDA ACTION [{item['id']}] ({item['tier']} | {item.get('track', 'LOSSLESS_0ULP')}) ===")
     print(f"Target       : {item['target']}")
     print(f"Category     : {item['category']}")
     print(f"Est. Gain    : ~{item['est_save_us_per_step']} us/step on {ledger['gpu']} ({ledger['sms']} SMs)")
     print(f"Evidence     : {item['evidence']}")
     print(f"Prescription : {item['prescription']}")
-    print("Guardrails   : Change ONLY this 1 lever. Maintain `STACK: 0`, `0` `CALL.REL.NOINC`, and `0-ULP` parity.")
+    print(f"Accuracy Gate: {pg.get('gate_summary', 'Require 0-ULP bit-exact parity.')}")
+    print("Guardrails   : Change ONLY this 1 lever. Maintain `STACK: 0` and `0` `CALL.REL.NOINC`.")
     print(f"Next Step    : Implement fix, then run `cuda_next.py verify --ledger {ledger_path} --item-id {item['id']} ...`")
     return 0
 
@@ -868,7 +1344,41 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print("Error: no matching IN_PROGRESS item found; pass --item-id.", file=sys.stderr)
         return 1
 
-    # 1. Optional 0-ULP / sanitizer parity check
+    # 1. Enforce source-anchored precision / KLD gate BEFORE performance acceptance!
+    pg = target_item.get("precision_gate") or {"max_kld_delta": 0.0, "reference_precision": "bf16"}
+    max_kld = float(pg.get("max_kld_delta", 0.0))
+    ref_prec = str(pg.get("reference_precision", "bf16")).upper()
+    kld_delta = getattr(args, "kld_delta", None)
+
+    if target_item.get("track") == "STRUCTURAL_PRECISION_SHIFT" and kld_delta is None:
+        print(
+            f"Error: item {target_item['id']} is a STRUCTURAL_PRECISION_SHIFT anchored to `{ref_prec}` master data "
+            f"(max_kld_delta <= {max_kld}); you MUST measure and pass `--kld-delta <val>`.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if kld_delta is not None and float(kld_delta) > max_kld:
+        target_item["status"] = "REJECTED_KLD_EXCEEDED"
+        rec_kld = {
+            "decision": "REVERT_KLD_EXCEEDED",
+            "kld_delta": float(kld_delta),
+            "max_kld_delta": max_kld,
+            "reference_precision": ref_prec,
+        }
+        target_item["measured_result"] = rec_kld
+        target_item["history"].append(rec_kld)
+        ledger_path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if args.json:
+            print(json.dumps({"item_id": target_item["id"], **rec_kld}, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"VERIFY FAIL [{target_item['id']}]: ΔKLD={kld_delta} exceeds `{ref_prec}` source-anchored limit "
+                f"({max_kld}) -> REVERT IMMEDIATELY."
+            )
+        return 1
+
+    # 2. Optional 0-ULP / sanitizer parity check
     if args.parity_cmd:
         proc = subprocess.run(args.parity_cmd, shell=True, text=True, capture_output=True)
         if proc.returncode != 0:
@@ -955,14 +1465,21 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         lines.append("")
     lines.extend([
-        "| ID | Tier | Category | Target | Est. Save / Slack (`us/step`) | Status | Measured ABBA |",
-        "| :--- | :--- | :--- | :--- | ---: | :--- | :--- |",
+        "| ID | Track / Gate | Tier | Category | Target | Est. Save (`us/step`) | Status | Measured ABBA |",
+        "| :--- | :--- | :--- | :--- | :--- | ---: | :--- | :--- |",
     ])
     for it in ledger["items"]:
         mr = it.get("measured_result")
-        m_str = f"`{mr['median_a']} -> {mr['median_b']}` (`{mr['gain_pct']:+.2f}%`)" if mr else "—"
+        if mr and "median_a" in mr:
+            m_str = f"`{mr['median_a']} -> {mr['median_b']}` (`{mr['gain_pct']:+.2f}%`)"
+        elif mr and "kld_delta" in mr:
+            m_str = f"`ΔKLD={mr['kld_delta']} > {mr['max_kld_delta']}`"
+        else:
+            m_str = "—"
+        pg = it.get("precision_gate") or {}
+        g_lbl = "`0-ULP`" if it.get("track", "LOSSLESS_0ULP") == "LOSSLESS_0ULP" else f"`ΔKLD<={pg.get('max_kld_delta')} vs {str(pg.get('reference_precision','')).upper()}`"
         lines.append(
-            f"| `{it['id']}` | `{it['tier']}` | `{it['category']}` | `{it['target']}` | "
+            f"| `{it['id']}` | {g_lbl} | `{it['tier']}` | `{it['category']}` | `{it['target']}` | "
             f"`{it['est_save_us_per_step']:.1f}` | **{it['status']}** | {m_str} |"
         )
     print("\n".join(lines))
@@ -983,6 +1500,9 @@ def main() -> int:
     p_scan.add_argument("--start-ns", type=int, default=None, help="Optional trace start timestamp (ns) for steady-state windowing")
     p_scan.add_argument("--end-ns", type=int, default=None, help="Optional trace end timestamp (ns) for steady-state windowing")
     p_scan.add_argument("--no-steady-state-auto", action="store_true", help="Disable automatic windowing to CUDA Graph replay span")
+    p_scan.add_argument("--weights-dir", default=None, help="Checkpoint directory to auto-inspect master source precision (config.json / hf_quant_config.json / safetensors headers)")
+    p_scan.add_argument("--source-precision", default=None, help="Master data precision override (e.g. 'bf16', 'nvfp4', or 'moe=nvfp4,ple=fp8,default=bf16')")
+    p_scan.add_argument("--target-precision", default="nvfp4", help="Target precision for structural ceiling-shift proposals (default: nvfp4; e.g. nvfp4, fp8, int8)")
     p_scan.add_argument("--gpu", required=True, help="Target GPU preset (e.g. rtx_pro_4500, rtx_5070_ti, rtx_pro_5000, rtx_5090)")
     p_scan.add_argument("--steps", type=int, default=None, help="Decode/verify steps in trace for per-step us normalization")
     p_scan.add_argument("--plateau-limit", type=int, default=3, help="Stop after N consecutive noise/regression rejections")
@@ -991,12 +1511,14 @@ def main() -> int:
 
     p_next = sub.add_parser("next", help="Pop the #1 untried CUDA optimization task (or STOP_PLATEAU_REACHED)")
     p_next.add_argument("--ledger", default="opt_ledger.json", help="Ledger JSON path")
+    p_next.add_argument("--allow-precision-shift", action="store_true", help="Also assign KLD-gated STRUCTURAL_PRECISION_SHIFT items (default assigns 0-ULP lossless items first)")
     p_next.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_ver = sub.add_parser("verify", help="Verify current lever via parity + ABBA and record KEEP or REVERT")
     p_ver.add_argument("--ledger", default="opt_ledger.json", help="Ledger JSON path")
     p_ver.add_argument("--item-id", default=None, help="Item ID (defaults to current IN_PROGRESS item)")
     p_ver.add_argument("--parity-cmd", default=None, help="0-ULP / sanitizer command that must exit 0")
+    p_ver.add_argument("--kld-delta", type=float, default=None, help="Measured ΔKLD against original master source precision (required for STRUCTURAL_PRECISION_SHIFT)")
     p_ver.add_argument("--cmd-a", default=None, help="Baseline benchmark command A")
     p_ver.add_argument("--cmd-b", default=None, help="Candidate benchmark command B")
     p_ver.add_argument("--pairs", type=int, default=5, help="ABBA pairs when running --cmd-a/--cmd-b (default 5)")

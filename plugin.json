@@ -1,8 +1,8 @@
 {
   "name": "lean-verified-factory",
   "displayName": "Lean-Verified Auto-Improvement Factory",
-  "version": "0.4.0",
-  "description": "Deterministic 5-Gate software auto-improvement harness combining Lean 4 formal proofs, immutable-core guards, atomic batched code I/O, Nsys+SASS CUDA next-action state machine, ABBA statistical gates, and agent efficiency evals (modeled on LeanSonic).",
+  "version": "0.5.0",
+  "description": "Deterministic 5-Gate software auto-improvement harness combining Lean 4 formal proofs, immutable-core guards, atomic batched code I/O, Nsys+SASS+NCU CUDA structural & source-anchored precision next-action state machine, ABBA statistical gates, and agent efficiency evals (modeled on LeanSonic).",
   "logo": "assets/logo.svg",
   "author": "tjm8874",
   "homepage": "https://github.com/tjm8874/lean-verified-factory",

@@ -24,11 +24,13 @@ python3 "$CUDA_NEXT" scan \
   --sqlite trace_node.sqlite \
   --binary target/release/kernels.cubin \
   --ncu-csv ncu_roofline.csv \
+  --weights-dir /path/to/checkpoint \
+  --target-precision nvfp4 \
   --gpu rtx_pro_4500 \
   --steps 128 \
   --ledger opt_ledger.json
 ```
-*(When `--ncu-csv` is provided from `ncu --csv --metrics dram__throughput.avg.pct_of_peak_sustained_elapsed,sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active`, kernels at `>= 85%` utilization are automatically skipped as near-Roofline saturated, and unsaturated kernels are ranked strictly by physical headroom `Slack = Nsys_us * (1 - eta)`. Supported `--gpu` presets include `rtx_pro_4500`, `rtx_5070_ti`, `rtx_pro_5000`, `rtx_5090`, `rtx_pro_6000`, `rtx_5060_ti`.)*
+*(In addition to intra-kernel inefficiency `Slack = Nsys_us * (1 - eta)`, `v0.5.0` computes **structural & data-representation ceiling shifts** even on `>= 85%` saturated kernels: whole-loop CUDA Graph capture & fragmented sub-graph consolidation gaps, standalone quant/dequant/pack pass elimination, and `FP16/BF16/INT8/FP8 <-> NVFP4` precision shifts. Passing `--weights-dir` or `--source-precision` inspects the original checkpoint headers/`modules_to_not_convert` to anchor every precision gate strictly to the original master data precision — e.g. `0-ULP` when source is already `NVFP4`, tight scale-compose KLD for `NVFP4 -> FP8`, double-quant warnings for `FP8 -> NVFP4`, and 2.5x stricter KLD on protected `BF16` modules. Use `next --allow-precision-shift` and `verify --kld-delta <val>` for precision-shift items.)*
 
 ### 2. Request Your Single Next Assignment
 ```bash

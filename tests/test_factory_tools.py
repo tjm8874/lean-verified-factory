@@ -398,6 +398,129 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(by_target["q4_bq_gemv_stream"]["tier"], "P2_MEDIUM")
             self.assertEqual(by_target["q4_bq_gemv_stream"]["category"], "SM120_64KB_SMEM_CLIFF_STREAMING_GEMV")
 
+    def test_cuda_next_v050_structural_graph_and_source_anchored_precision_gates(self) -> None:
+        import argparse
+        import sqlite3
+        import struct
+
+        # 1. Direct unit check on `NVFP4 -> FP8` & `NVFP4 -> BF16` upcast gates anchored to NVFP4 origin
+        g_fp4_to_fp8 = cuda_next.derive_precision_gate("nvfp4", "nvfp4", "fp8")
+        self.assertEqual(g_fp4_to_fp8["reference_precision"], "nvfp4")
+        self.assertEqual(g_fp4_to_fp8["max_kld_delta"], 0.0005)
+        g_fp4_to_bf16 = cuda_next.derive_precision_gate("nvfp4", "nvfp4", "bf16")
+        self.assertEqual(g_fp4_to_bf16["reference_precision"], "nvfp4")
+        self.assertEqual(g_fp4_to_bf16["max_kld_delta"], 0.0)
+        self.assertEqual(g_fp4_to_bf16["track"], "LOSSLESS_0ULP")
+
+        with tempfile.TemporaryDirectory() as td:
+            wdir = Path(td) / "weights"
+            wdir.mkdir()
+            # Real safetensors binary header + hf_quant_config.json
+            (wdir / "hf_quant_config.json").write_text(
+                json.dumps({
+                    "quantization": {
+                        "quant_algo": "NVFP4",
+                        "modules_to_not_convert": ["model.layers.0.self_attn", "model.layers.0.linear_attn"],
+                    }
+                }),
+                encoding="utf-8",
+            )
+            st_hdr = json.dumps({
+                "model.layers.0.mlp.experts.0.weight_scale_2": {"dtype": "F8_E4M3", "shape": [64, 64], "data_offsets": [0, 0]},
+                "model.ngram_table.weight": {"dtype": "F8_E4M3", "shape": [1024, 128], "data_offsets": [0, 0]},
+                "model.layers.0.self_attn.q_proj.weight": {"dtype": "BF16", "shape": [128, 128], "data_offsets": [0, 0]},
+            }).encode("utf-8")
+            (wdir / "model-00001-of-00001.safetensors").write_bytes(struct.pack("<Q", len(st_hdr)) + st_hdr)
+
+            db = Path(td) / "trace.sqlite"
+            ncu_csv = Path(td) / "ncu.csv"
+            ledger_p = Path(td) / "ledger.json"
+
+            conn = sqlite3.connect(str(db))
+            conn.execute("CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT)")
+            conn.execute(
+                """CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (
+                    demangledName INTEGER, start INTEGER, end INTEGER,
+                    registersPerThread INTEGER, staticSharedMemory INTEGER, dynamicSharedMemory INTEGER,
+                    gridX INTEGER, gridY INTEGER, gridZ INTEGER,
+                    blockX INTEGER, blockY INTEGER, blockZ INTEGER,
+                    streamId INTEGER, graphId INTEGER
+                )"""
+            )
+            conn.executemany(
+                "INSERT INTO StringIds VALUES (?, ?)",
+                [
+                    (1, "void moe_routed_fp8_gemm(float*)"),   # Source=NVFP4, Exec=FP8 (93% saturated!) -> Lossless restore to NVFP4!
+                    (2, "void ple_engram_fp8_proj(float*)"),   # Source=FP8, Exec=FP8 (91% saturated!) -> Double-quant warning FP8->NVFP4
+                    (3, "void qsa_attn_bf16_decode(float*)"),  # Source=BF16 (protected!), Exec=BF16 (90% saturated!) -> Tight KLD<=0.0020
+                    (4, "void prequant_act_fp8(float*)"),      # Standalone conversion pass -> LOSSLESS_0ULP elimination
+                ],
+            )
+            # Non-graphed loop (graphId = 0) with 8 us inter-kernel host-dispatch gaps across 4 steps (16 raw launches)
+            t = 1_000_000
+            for _ in range(4):
+                for kid, dur in [(1, 100_000), (2, 60_000), (3, 80_000), (4, 15_000)]:
+                    conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?, ?, ?, 64, 0, 8192, 82, 1, 1, 128, 1, 1, 1, 0)", (kid, t, t + dur))
+                    t += dur + 8_000
+            conn.commit()
+            conn.close()
+
+            # Mark all 3 main kernels >= 90% saturated so intra-kernel tuning skips them, proving ceiling-shift still fires!
+            ncu_csv.write_text(
+                "Kernel Name,Metric Name,Metric Value\n"
+                "void moe_routed_fp8_gemm(float*),sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active,93.0\n"
+                "void ple_engram_fp8_proj(float*),dram__throughput.avg.pct_of_peak_sustained_elapsed,91.0\n"
+                "void qsa_attn_bf16_decode(float*),dram__throughput.avg.pct_of_peak_sustained_elapsed,90.0\n",
+                encoding="utf-8",
+            )
+
+            rc = cuda_next.cmd_scan(argparse.Namespace(
+                sqlite=str(db), binary=None, sass_file=None, res_file=None,
+                ncu_csv=str(ncu_csv), saturation_pct=85.0,
+                start_ns=None, end_ns=None, no_steady_state_auto=False,
+                weights_dir=str(wdir), source_precision=None, target_precision="nvfp4",
+                gpu="rtx_pro_4500", steps=4, plateau_limit=3, ledger=str(ledger_p), json=True,
+            ))
+            self.assertEqual(rc, 0)
+            led = json.loads(ledger_p.read_text(encoding="utf-8"))
+
+            by_cat_tgt = {(it["category"], it["target"]): it for it in led["items"]}
+            cats = {it["category"] for it in led["items"]}
+
+            # A. Whole-loop CUDA Graph capture opportunity computed from non-graph trace
+            self.assertIn("STRUCTURAL_CUDA_GRAPH_CAPTURE", cats)
+            # B. Standalone conversion pass elimination detected
+            self.assertIn(("STRUCTURAL_ELIMINATE_CONVERSION_PASS", "prequant_act_fp8"), by_cat_tgt)
+            # C. Saturated MoE running in FP8 whose source is NVFP4 -> lossless 0-ULP restore!
+            moe_it = by_cat_tgt[("SOURCE_NATIVE_PRECISION_RESTORE", "moe_routed_fp8_gemm")]
+            self.assertEqual(moe_it["track"], "LOSSLESS_0ULP")
+            self.assertEqual(moe_it["precision_gate"]["reference_precision"], "nvfp4")
+            self.assertEqual(moe_it["precision_gate"]["max_kld_delta"], 0.0)
+
+            # D. Saturated PLE whose source is FP8 -> double-quant warning + FP8 reference KLD<=0.0035
+            ple_it = by_cat_tgt[("STRUCTURAL_PRECISION_SHIFT_TO_NVFP4", "ple_engram_fp8_proj")]
+            self.assertTrue(ple_it["precision_gate"]["double_quant_warning"])
+            self.assertEqual(ple_it["precision_gate"]["reference_precision"], "fp8")
+            self.assertEqual(ple_it["precision_gate"]["max_kld_delta"], 0.0035)
+
+            # E. Protected BF16 attention -> protected warning + 2.5x tighter KLD<=0.0020 vs BF16 master
+            attn_it = by_cat_tgt[("STRUCTURAL_PRECISION_SHIFT_TO_NVFP4", "qsa_attn_bf16_decode")]
+            self.assertTrue(attn_it["precision_gate"]["protected_warning"])
+            self.assertEqual(attn_it["precision_gate"]["reference_precision"], "bf16")
+            self.assertEqual(attn_it["precision_gate"]["max_kld_delta"], 0.0020)
+
+            # F. Verify rejects precision shift if measured ΔKLD (0.0042) exceeds protected BF16 limit (0.0020)!
+            rc_fail = cuda_next.cmd_verify(argparse.Namespace(
+                ledger=str(ledger_p), item_id=attn_it["id"], parity_cmd=None, kld_delta=0.0042,
+                cmd_a=None, cmd_b=None, pairs=3, metric_regex=None,
+                samples_a="100,100,100", samples_b="180,180,180",
+                higher_is_better=True, min_gain_pct=1.0, max_regression_pct=0.5, json=True,
+            ))
+            self.assertEqual(rc_fail, 1)
+            led2 = json.loads(ledger_p.read_text(encoding="utf-8"))
+            attn_after = next(x for x in led2["items"] if x["id"] == attn_it["id"])
+            self.assertEqual(attn_after["status"], "REJECTED_KLD_EXCEEDED")
+
 
 if __name__ == "__main__":
     unittest.main()
