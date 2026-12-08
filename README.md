@@ -20,7 +20,7 @@ Instead of relying on verbose prompts or vague "software factory" buzzwords, thi
 | **2. Static Analysis** | Catch defects & leaks before running anything | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py` |
 | **3. Testing** | Differential parity, golden tests, red-team surprise QA | Reference-vs-optimized parity & untested 3-way combo QA |
 | **4. Formal Methods** | Prove invariants over *all* inputs (Lean 4) | `scripts/check_lean_axioms.py` (`0 sorry`, `0` unapproved axioms) + `lake build` |
-| **5. Runtime** | Statistical proof against noise/throttling | `scripts/abba_gate.py` (interleaved `A-B-B-A`, `N >= 3`) |
+| **5. Runtime** | Statistical proof & deterministic GPU bottleneck ranking | `scripts/abba_gate.py`, `scripts/cuda_next.py` (`cuda-perf-loop`) |
 | **6. Feedback Loop** | Single-command CI gate + clean-room scouting | `scripts/check_all_gates.sh` (5 Machine Gates) |
 | **7. Agent Judgment** | Minimal rules/skills, rigorously evaluated | `rules/AGENTS.md`, `batched-code-io` (`scripts/batch_io.py`), `scripts/eval_agent_efficiency.py` |
 

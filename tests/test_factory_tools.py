@@ -15,6 +15,7 @@ import batch_io  # noqa: E402
 import check_hygiene  # noqa: E402
 import check_immutable_core  # noqa: E402
 import check_lean_axioms  # noqa: E402
+import cuda_next  # noqa: E402
 import eval_agent_efficiency  # noqa: E402
 
 
@@ -133,6 +134,91 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(res_ok["files_modified"], 2)
             self.assertEqual(f1.read_bytes(), b"const x = 10;\r\nconst y = 2;\r\n")
             self.assertEqual(f2.read_bytes(), b"function run(b) { return a; }\n")
+
+    def test_cuda_next_scan_prescribe_verify_and_plateau(self) -> None:
+        import argparse
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "trace.sqlite"
+            res_txt = Path(td) / "res.txt"
+            sass_txt = Path(td) / "sass.txt"
+            ledger_p = Path(td) / "ledger.json"
+
+            conn = sqlite3.connect(str(db))
+            conn.execute("CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT)")
+            conn.execute(
+                """CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (
+                    demangledName INTEGER, start INTEGER, end INTEGER,
+                    registersPerThread INTEGER, staticSharedMemory INTEGER, dynamicSharedMemory INTEGER,
+                    gridX INTEGER, gridY INTEGER, gridZ INTEGER,
+                    blockX INTEGER, blockY INTEGER, blockZ INTEGER,
+                    streamId INTEGER, graphId INTEGER
+                )"""
+            )
+            conn.execute("CREATE TABLE CUPTI_ACTIVITY_KIND_MEMSET (bytes INTEGER, start INTEGER, end INTEGER)")
+            conn.executemany(
+                "INSERT INTO StringIds VALUES (?, ?)",
+                [(1, "void q4_cliff_gemm(float*)"), (2, "void micro_rms(float*)"), (3, "void micro_rope(float*)")],
+            )
+            t = 1_000_000
+            for _ in range(10):
+                # 66 KiB dynamic SMEM (> 64 KiB cliff!) + 75 CTAs on 70-SM 5070 Ti (1.07 wave tail!) + plain HMMA
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1, ?, ?, 96, 0, 67584, 75, 1, 1, 128, 1, 1, 7, 1)", (t, t + 80_000))
+                t += 82_000
+                # Back-to-back <10 us micro-kernels with 3 us launch gap
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2, ?, ?, 32, 0, 0, 32, 1, 1, 128, 1, 1, 7, 1)", (t, t + 4_000))
+                t += 7_000
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (3, ?, ?, 32, 0, 0, 32, 1, 1, 128, 1, 1, 7, 1)", (t, t + 4_000))
+                t += 7_000
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_MEMSET VALUES (65536, ?, ?)", (t, t + 3_000))
+                t += 5_000
+            conn.commit()
+            conn.close()
+
+            res_txt.write_text("Function q4_cliff_gemm:\nREG:96 STACK:0 SHARED:0\n", encoding="utf-8")
+            sass_txt.write_text(
+                "\t\tFunction : q4_cliff_gemm\n\t/*0010*/ HMMA.16816.F32 R8, R4, R6, R8 ;\n",
+                encoding="utf-8",
+            )
+
+            rc = cuda_next.cmd_scan(argparse.Namespace(
+                sqlite=str(db), binary=None, sass_file=str(sass_txt), res_file=str(res_txt),
+                gpu="rtx_5070_ti", steps=10, plateau_limit=2, ledger=str(ledger_p), json=True,
+            ))
+            self.assertEqual(rc, 0)
+            led = json.loads(ledger_p.read_text(encoding="utf-8"))
+            cats = {it["category"] for it in led["items"]}
+            self.assertIn("GEFORCE_HALF_RATE_PLAIN_MMA", cats)
+            self.assertIn("SM120_64KB_SMEM_CLIFF", cats)
+            self.assertIn("MICRO_KERNEL_FUSION_OR_PDL", cats)
+            self.assertIn("REPEATED_MEMSET_IN_HOT_PATH", cats)
+            self.assertIn("WAVE_QUANTIZATION_TAIL", cats)
+
+            # Pop #1 item -> verify KEEP -> pop #2 & #3 -> verify 2 consecutive noise rejections -> STOP_PLATEAU_REACHED!
+            state1, it1 = cuda_next.pick_next_item(led)
+            self.assertEqual(state1, "ACTION_REQUIRED")
+            self.assertIsNotNone(it1)
+            cuda_next.cmd_next(argparse.Namespace(ledger=str(ledger_p), json=True))
+            cuda_next.cmd_verify(argparse.Namespace(
+                ledger=str(ledger_p), item_id=None, parity_cmd=None, cmd_a=None, cmd_b=None,
+                pairs=3, metric_regex=None, samples_a="200,201,200", samples_b="220,221,220",
+                higher_is_better=True, min_gain_pct=1.0, max_regression_pct=0.5, json=True,
+            ))
+
+            # Two consecutive noise results hit plateau_limit=2
+            for _ in range(2):
+                cuda_next.cmd_next(argparse.Namespace(ledger=str(ledger_p), json=True))
+                cuda_next.cmd_verify(argparse.Namespace(
+                    ledger=str(ledger_p), item_id=None, parity_cmd=None, cmd_a=None, cmd_b=None,
+                    pairs=3, metric_regex=None, samples_a="220,220,220", samples_b="220.2,220.1,220.0",
+                    higher_is_better=True, min_gain_pct=1.0, max_regression_pct=0.5, json=True,
+                ))
+
+            led_after = json.loads(ledger_p.read_text(encoding="utf-8"))
+            state_end, it_end = cuda_next.pick_next_item(led_after)
+            self.assertEqual(state_end, "STOP_PLATEAU_REACHED")
+            self.assertIsNone(it_end)
 
 
 if __name__ == "__main__":

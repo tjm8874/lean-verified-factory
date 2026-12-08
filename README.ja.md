@@ -18,7 +18,7 @@
 | **2. 静的解析** | 実行前の欠陥・秘密情報漏洩・不変コア改変ブロック | `scripts/check_hygiene.py` / `scripts/check_immutable_core.py` |
 | **3. テスト** | ディファレンシャル・ゴールデン・独立 Surprise QA | 参照実装との厳密一致・未知 3 軸コンボの定期レッドチーム監査 |
 | **4. 形式手法** | 全入力に対する不変条件の機械証明（Lean 4） | `scripts/check_lean_axioms.py`（`sorry` / 未承認公理 / `native_decide` 全モジュール監査） |
-| **5. ランタイム** | ノイズや熱ダレを排除した統計的改善判定 | `scripts/abba_gate.py`（交互 `A-B-B-A`, `N >= 3`） |
+| **5. ランタイム** | ノイズ排除 ABBA 統計判定 & Nsys×SASS 自動処方箋ループ | `scripts/abba_gate.py`、`scripts/cuda_next.py` (`cuda-perf-loop`) |
 | **6. フィードバックループ** | 1 コマンド 5-Gate CI + Clean-Room 外部巡回 | `scripts/check_all_gates.sh` |
 | **7. エージェントの判断** | 最小限のルール／スキルと、その定量的効果測定 | `rules/AGENTS.md`、`batched-code-io` (`scripts/batch_io.py`)、`scripts/eval_agent_efficiency.py` |
 
