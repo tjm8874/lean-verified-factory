@@ -17,6 +17,7 @@ Turns open-ended CUDA performance investigation into a mechanical state machine:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import re
@@ -64,6 +65,99 @@ GPU_ALIASES: dict[str, str] = {
 }
 
 TIER_ORDER = {"P0_BLOCKER": 0, "P1_HIGH": 1, "P2_MEDIUM": 2}
+DEFAULT_SATURATION_PCT = 85.0
+
+NCU_DRAM_KEYS = {
+    "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+    "gpu__dram_throughput.avg.pct_of_peak_sustained_elapsed",
+}
+NCU_COMPUTE_KEYS = {
+    "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active",
+    "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+    "sm__throughput.avg.pct_of_peak_sustained_elapsed",
+    "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed",
+}
+
+
+def parse_ncu_csv(csv_path: Path | None) -> dict[str, dict[str, float]]:
+    """Parse Nsight Compute (`ncu --csv`) output (both standard tall and `--page raw` wide formats).
+
+    Returns `{short_kernel_name: {"dram_pct": ..., "compute_pct": ..., "eta": max/100.0}}`.
+    """
+    if csv_path is None:
+        return {}
+    raw_lines = [
+        ln for ln in csv_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if ln.strip() and not ln.startswith("==")
+    ]
+    if not raw_lines:
+        return {}
+
+    agg: dict[str, dict[str, list[float]]] = defaultdict(lambda: {"dram": [], "compute": []})
+    reader = csv.DictReader(raw_lines)
+    fieldnames = reader.fieldnames or []
+
+    def to_pct(val: str | None) -> float | None:
+        if not val:
+            return None
+        cleaned = val.strip().replace("%", "").replace(",", "")
+        try:
+            num = float(cleaned)
+            return num if 0.0 <= num <= 100.0 else None
+        except ValueError:
+            return None
+
+    is_tall = "Metric Name" in fieldnames and "Metric Value" in fieldnames
+    for row in reader:
+        raw_kname = row.get("Kernel Name") or row.get("Function Name") or row.get("Name") or ""
+        if not raw_kname:
+            continue
+        kname = short_kernel_name(raw_kname)
+        if is_tall:
+            mname = (row.get("Metric Name") or "").strip()
+            mval = to_pct(row.get("Metric Value"))
+            if mval is None:
+                continue
+            if mname in NCU_DRAM_KEYS:
+                agg[kname]["dram"].append(mval)
+            elif mname in NCU_COMPUTE_KEYS:
+                agg[kname]["compute"].append(mval)
+        else:
+            for col, val in row.items():
+                if not col:
+                    continue
+                c_clean = col.strip()
+                if c_clean in NCU_DRAM_KEYS:
+                    v = to_pct(val)
+                    if v is not None:
+                        agg[kname]["dram"].append(v)
+                elif c_clean in NCU_COMPUTE_KEYS:
+                    v = to_pct(val)
+                    if v is not None:
+                        agg[kname]["compute"].append(v)
+
+    out: dict[str, dict[str, float]] = {}
+    for kname, vals in agg.items():
+        dram_pct = statistics.mean(vals["dram"]) if vals["dram"] else 0.0
+        comp_pct = statistics.mean(vals["compute"]) if vals["compute"] else 0.0
+        peak_pct = max(dram_pct, comp_pct)
+        if vals["dram"] or vals["compute"]:
+            out[kname] = {
+                "dram_pct": round(dram_pct, 2),
+                "compute_pct": round(comp_pct, 2),
+                "peak_pct": round(peak_pct, 2),
+                "eta": round(min(1.0, max(0.0, peak_pct / 100.0)), 4),
+            }
+    return out
+
+
+def match_ncu_entry(kname: str, ncu_map: dict[str, dict[str, float]]) -> dict[str, float] | None:
+    if kname in ncu_map:
+        return ncu_map[kname]
+    for fn, val in ncu_map.items():
+        if kname in fn or fn in kname:
+            return val
+    return None
 
 
 def resolve_gpu(name: str) -> tuple[str, dict[str, Any]]:
@@ -306,8 +400,12 @@ def build_findings(
     gpu_key: str,
     gpu: dict[str, Any],
     steps: int,
-) -> list[dict[str, Any]]:
+    ncu_map: dict[str, dict[str, float]] | None = None,
+    saturation_pct: float = DEFAULT_SATURATION_PCT,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     findings: list[dict[str, Any]] = []
+    saturated_skipped: list[dict[str, Any]] = []
+    ncu_data = ncu_map or {}
     arch = gpu["arch"]
     sms = gpu["sms"]
     norm_steps = max(1, steps)
@@ -319,9 +417,12 @@ def build_findings(
     for kname in all_knames:
         kst = kernels.get(kname)
         sst = match_sass_entry(kname, sass_map)
+        ncu = match_ncu_entry(kname, ncu_data)
         total_us = (kst["ns"] / 1000.0) if kst else 0.0
         per_step_us = total_us / norm_steps
         calls = kst["count"] if kst else 0
+        eta = ncu["eta"] if ncu else None
+        pure_slack_us = (per_step_us * (1.0 - eta)) if (eta is not None and kst) else None
 
         regs = (kst["regs"] if kst and kst["regs"] > 0 else (sst["regs"] if sst else 32))
         s_smem = (kst["static_smem"] if kst and kst["static_smem"] > 0 else (sst["smem_static"] if sst else 0))
@@ -343,11 +444,12 @@ def build_findings(
                     issues.append(f"CALL.REL.NOINC={sst['call_rel_noinc']}")
                 if has_odd_ur:
                     issues.append(f"ODD_UR_LDGSTS={sst['odd_ur_ldgsts']} (CUDA 13 illegal-instr hazard)")
+                save_est = pure_slack_us if pure_slack_us is not None else max(per_step_us * 0.30, 5.0)
                 findings.append({
                     "tier": "P0_BLOCKER",
                     "category": "SASS_SPILL_OR_ILLEGAL_HAZARD",
                     "target": kname,
-                    "est_save_us_per_step": round(max(per_step_us * 0.30, 5.0), 2),
+                    "est_save_us_per_step": round(save_est, 2),
                     "evidence": f"{', '.join(issues)} (regs={regs}, total={total_us:.1f} us across {calls} calls)",
                     "prescription": (
                         "Eliminate register spills (`#pragma unroll` local arrays / shrink register tile), "
@@ -356,43 +458,63 @@ def build_findings(
                     ),
                 })
 
-            # Rule 2: P1 Consumer GeForce 0.5x Plain FP8/FP16->FP32 MMA Cap
-            if gpu.get("geforce_half_plain_mma") and sst["plain_fp_mma"] > 0 and sst["blockscale_mma"] == 0:
-                if kst is None or per_step_us >= 1.0:
-                    findings.append({
-                        "tier": "P1_HIGH",
-                        "category": "GEFORCE_HALF_RATE_PLAIN_MMA",
-                        "target": kname,
-                        "est_save_us_per_step": round(max(per_step_us * 0.42, 10.0), 2),
-                        "evidence": (
-                            f"Consumer GeForce ({gpu_key}) runs plain HMMA/QMMA ({sst['plain_fp_mma']} ops) at 0.5x rate "
-                            f"(current={per_step_us:.1f} us/step)"
-                        ),
-                        "prescription": (
-                            "Switch plain FP8/FP16->FP32 MMA to Blackwell block-scaled "
-                            "`.kind::mxf8f6f4.block_scale.scale_vec::1X...ue8m0` with unity scale `0x7Fu` (`1.0`) for ~1.99x throughput (`0-ULP`)."
-                        ),
-                    })
+        # Roofline Saturation Gate: automatically skip internal micro-tuning on >= 85% saturated kernels!
+        if ncu is not None and ncu["peak_pct"] >= saturation_pct:
+            saturated_skipped.append({
+                "target": kname,
+                "per_step_us": round(per_step_us, 2),
+                "dram_pct": ncu["dram_pct"],
+                "compute_pct": ncu["compute_pct"],
+                "eta": ncu["eta"],
+                "remaining_slack_us": round(pure_slack_us or 0.0, 2),
+                "reason": f"Near physical Roofline ({ncu['peak_pct']:.1f}% >= {saturation_pct:.1f}%): skip internal micro-tuning",
+            })
+            continue
+
+        specific_emitted = False
+
+        # Rule 2: P1 Consumer GeForce 0.5x Plain FP8/FP16->FP32 MMA Cap
+        if sst and gpu.get("geforce_half_plain_mma") and sst["plain_fp_mma"] > 0 and sst["blockscale_mma"] == 0:
+            if kst is None or per_step_us >= 1.0:
+                save_est = pure_slack_us if pure_slack_us is not None else max(per_step_us * 0.42, 10.0)
+                findings.append({
+                    "tier": "P1_HIGH",
+                    "category": "GEFORCE_HALF_RATE_PLAIN_MMA",
+                    "target": kname,
+                    "est_save_us_per_step": round(save_est, 2),
+                    "evidence": (
+                        f"Consumer GeForce ({gpu_key}) runs plain HMMA/QMMA ({sst['plain_fp_mma']} ops) at 0.5x rate "
+                        f"(current={per_step_us:.1f} us/step"
+                        + (f", eta={100*eta:.1f}%, Slack={pure_slack_us:.1f} us/step)" if eta is not None else ")")
+                    ),
+                    "prescription": (
+                        "Switch plain FP8/FP16->FP32 MMA to Blackwell block-scaled "
+                        "`.kind::mxf8f6f4.block_scale.scale_vec::1X...ue8m0` with unity scale `0x7Fu` (`1.0`) for ~1.99x throughput (`0-ULP`)."
+                    ),
+                })
+                specific_emitted = True
 
         # Rule 3: P1 SM120 64 KiB SMEM/SM Cliff (64 -> 100 KiB carveout drops L1 64 -> 28 KiB)
         if arch == "sm_120" and occ["needed_smem_bytes"] > 65536 and (kst is None or per_step_us >= 1.0):
-            # Byte reduction per CTA needed to land back inside 64 KiB carveout
             target_per_cta = (65536 // occ["ctas_per_sm"]) - RESERVED_SMEM_PER_CTA
             excess_per_cta = max(1, user_smem - target_per_cta)
+            save_est = pure_slack_us if pure_slack_us is not None else max(per_step_us * 0.18, 3.0)
             findings.append({
                 "tier": "P1_HIGH",
                 "category": "SM120_64KB_SMEM_CLIFF",
                 "target": kname,
-                "est_save_us_per_step": round(max(per_step_us * 0.18, 3.0), 2),
+                "est_save_us_per_step": round(save_est, 2),
                 "evidence": (
                     f"user_smem={user_smem} B (+1024 B rsvd) x {occ['ctas_per_sm']} CTA/SM = {occ['needed_smem_bytes']} B "
                     f"-> triggers 100 KiB carveout, slashing L1 cache from 64 KiB to {occ['l1_kb']} KiB (-56%)"
+                    + (f"; eta={100*eta:.1f}%, Slack={pure_slack_us:.1f} us/step" if eta is not None else "")
                 ),
                 "prescription": (
                     f"Shrink per-CTA shared memory by at least {excess_per_cta} bytes (down to <= {target_per_cta} B user SMEM) "
                     "to stay within the 64 KiB carveout (restoring 64 KiB L1 / 2-CTA residency), or bypass L1 on streaming tiles."
                 ),
             })
+            specific_emitted = True
 
         if not kst or per_step_us < 1.0:
             continue
@@ -407,6 +529,7 @@ def build_findings(
                 "evidence": f"{calls} raw host launches ({kst['out_graph']} outside graph) while sibling kernels run inside CUDA Graphs",
                 "prescription": "Capture this kernel inside the pre-captured decode/verify CUDA Graph (move dynamic host scalars to device-resident graph metadata).",
             })
+            specific_emitted = True
 
         # Rule 7: P2 SKU Wave-Quantization Tail Bubble (e.g. 82 SMs on PRO 4500, 70 SMs on 5070 Ti)
         dom_grid, _ = kst["grids"].most_common(1)[0]
@@ -417,9 +540,9 @@ def build_findings(
             wave_eff = waves / ceil_waves
             tail_frac = waves - math.floor(waves)
             if 0.0 < tail_frac <= 0.30 and wave_eff < 0.82 and per_step_us >= 4.0:
-                save_us = per_step_us * (1.0 - wave_eff) * 0.75
+                save_us = pure_slack_us if pure_slack_us is not None else per_step_us * (1.0 - wave_eff) * 0.75
                 findings.append({
-                    "tier": "P2_MEDIUM",
+                    "tier": "P1_HIGH" if pure_slack_us is not None else "P2_MEDIUM",
                     "category": "WAVE_QUANTIZATION_TAIL",
                     "target": kname,
                     "est_save_us_per_step": round(save_us, 2),
@@ -432,16 +555,37 @@ def build_findings(
                         "while keeping reduction order shape-only (`0-ULP`)."
                     ),
                 })
+                specific_emitted = True
 
         # Rule 8: P2 Narrow 8/16-bit Global Loads Dominating Vectorized LDG.128
         if sst and sst["narrow_ldg"] > max(8, sst["wide_ldg"] * 2) and per_step_us >= 3.0:
+            save_us = pure_slack_us if pure_slack_us is not None else per_step_us * 0.15
             findings.append({
-                "tier": "P2_MEDIUM",
+                "tier": "P1_HIGH" if pure_slack_us is not None else "P2_MEDIUM",
                 "category": "NARROW_GLOBAL_LOADS",
                 "target": kname,
-                "est_save_us_per_step": round(per_step_us * 0.15, 2),
+                "est_save_us_per_step": round(save_us, 2),
                 "evidence": f"SASS narrow 8/16-bit LDG={sst['narrow_ldg']} vs vectorized 128/256-bit LDG={sst['wide_ldg']} ({per_step_us:.1f} us/step)",
                 "prescription": "Vectorize global memory reads to 16-byte (`uint4` / `LDG.E.128`) and repack unaligned AoS quantized blocks into 128B-aligned Planar SoA.",
+            })
+            specific_emitted = True
+
+        # Rule 9: Pure Unexplained Physical Roofline Slack `Slack = Nsys_us * (1 - eta)` on Unsaturated Kernel!
+        if ncu is not None and pure_slack_us is not None and not specific_emitted and pure_slack_us >= 1.5:
+            dom_pipe = "DRAM-latency/stall" if ncu["dram_pct"] >= ncu["compute_pct"] else "Compute/pipeline-stall"
+            findings.append({
+                "tier": "P1_HIGH",
+                "category": "UNSATURATED_ROOFLINE_SLACK",
+                "target": kname,
+                "est_save_us_per_step": round(pure_slack_us, 2),
+                "evidence": (
+                    f"Nsys={per_step_us:.1f} us/step x (1 - eta={eta:.3f}) -> Slack={pure_slack_us:.1f} us/step "
+                    f"(DRAM={ncu['dram_pct']:.1f}%, Compute/TC={ncu['compute_pct']:.1f}% < {saturation_pct:.0f}% ceiling; {dom_pipe})"
+                ),
+                "prescription": (
+                    "Close physical Roofline gap: overlap global loads via multi-stage `cp.async`/TMA software pipelining, "
+                    "eliminate shared-memory bank conflicts (XOR swizzle), and check warp stall reasons (`ncu --set full`)."
+                ),
             })
 
     # Rule 4: P1 Back-to-Back Micro-Kernel Launch Storm (< 10 us pairs)
@@ -499,7 +643,7 @@ def build_findings(
         f["id"] = f"OPT_{idx:02d}"
         f["status"] = "PENDING"
         f["history"] = []
-    return findings
+    return findings, saturated_skipped
 
 
 def infer_steps(nsys: dict[str, Any] | None, explicit_steps: int | None) -> int:
@@ -516,12 +660,14 @@ def cmd_scan(args: argparse.Namespace) -> int:
     gpu_key, gpu = resolve_gpu(args.gpu)
     nsys = parse_nsys_sqlite(Path(args.sqlite)) if args.sqlite else None
     sass_map = parse_sass_and_resources(args.binary, args.sass_file, args.res_file)
+    ncu_map = parse_ncu_csv(Path(args.ncu_csv)) if getattr(args, "ncu_csv", None) else {}
     if not nsys and not sass_map:
         print("Error: provide --sqlite and/or (--binary | --sass-file / --res-file).", file=sys.stderr)
         return 1
 
     steps = infer_steps(nsys, args.steps)
-    items = build_findings(nsys, sass_map, gpu_key, gpu, steps)
+    sat_pct = getattr(args, "saturation_pct", DEFAULT_SATURATION_PCT)
+    items, saturated_skipped = build_findings(nsys, sass_map, gpu_key, gpu, steps, ncu_map=ncu_map, saturation_pct=sat_pct)
 
     ledger = {
         "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -529,9 +675,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
         "arch": gpu["arch"],
         "sms": gpu["sms"],
         "steps_normalized": steps,
+        "saturation_pct": sat_pct,
         "plateau_limit": args.plateau_limit,
         "consecutive_noise_rejections": 0,
         "total_kernel_us_per_step": round((nsys["total_kernel_ns"] / 1000.0) / steps, 2) if nsys else None,
+        "saturated_skipped": saturated_skipped,
         "items": items,
     }
     ledger_path = Path(args.ledger)
@@ -541,7 +689,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(json.dumps(ledger, ensure_ascii=False, indent=2))
     else:
         print(f"=== CUDA_NEXT SCAN COMPLETE ({gpu_key}, {gpu['sms']} SMs, steps={steps}) ===")
-        print(f"Ledger saved: {ledger_path} ({len(items)} actionable items ranked)")
+        if saturated_skipped:
+            print(f"Skipped {len(saturated_skipped)} near-Roofline saturated kernels (>={sat_pct:.0f}%):")
+            for sk in saturated_skipped:
+                print(f"  [SKIP_SATURATED] {sk['target']} ({sk['per_step_us']:.1f} us/step, eta={100*sk['eta']:.1f}%, slack={sk['remaining_slack_us']:.1f} us)")
+        print(f"Ledger saved: {ledger_path} ({len(items)} unsaturated actionable items ranked by Slack = Nsys_us * (1 - eta))")
         for it in items[:8]:
             print(f"  [{it['id']}] {it['tier']:10} | ~{it['est_save_us_per_step']:6.1f} us/step | {it['category']:28} | {it['target']}")
         print("\nRun `cuda_next.py next --ledger " + str(ledger_path) + "` to get your single next assignment.")
@@ -698,9 +850,19 @@ def cmd_status(args: argparse.Namespace) -> int:
     lines = [
         f"### CUDA Optimization Ledger (`{ledger['gpu']}`, `{ledger['sms']} SMs`, state: `{state}`)",
         "",
-        "| ID | Tier | Category | Target | Est. Save (`us/step`) | Status | Measured ABBA |",
-        "| :--- | :--- | :--- | :--- | ---: | :--- | :--- |",
     ]
+    if ledger.get("saturated_skipped"):
+        lines.append("**Near-Roofline Saturated Kernels Auto-Skipped (`>= 85%` ceiling):**")
+        for sk in ledger["saturated_skipped"]:
+            lines.append(
+                f"- `{sk['target']}`: `{sk['per_step_us']:.1f} us/step`, `eta = {100*sk['eta']:.1f}%` "
+                f"(`DRAM={sk['dram_pct']:.1f}%`, `Compute={sk['compute_pct']:.1f}%`, remaining slack `{sk['remaining_slack_us']:.1f} us`)"
+            )
+        lines.append("")
+    lines.extend([
+        "| ID | Tier | Category | Target | Est. Save / Slack (`us/step`) | Status | Measured ABBA |",
+        "| :--- | :--- | :--- | :--- | ---: | :--- | :--- |",
+    ])
     for it in ledger["items"]:
         mr = it.get("measured_result")
         m_str = f"`{mr['median_a']} -> {mr['median_b']}` (`{mr['gain_pct']:+.2f}%`)" if mr else "—"
@@ -721,6 +883,8 @@ def main() -> int:
     p_scan.add_argument("--binary", default=None, help="Compiled CUDA binary/.cubin/.o for cuobjdump")
     p_scan.add_argument("--sass-file", default=None, help="Saved `cuobjdump -sass` text output")
     p_scan.add_argument("--res-file", default=None, help="Saved `cuobjdump -res-usage` text output")
+    p_scan.add_argument("--ncu-csv", default=None, help="Optional `ncu --csv` output to skip >=85%% saturated kernels & rank strictly by Slack = Nsys_us * (1 - eta)")
+    p_scan.add_argument("--saturation-pct", type=float, default=DEFAULT_SATURATION_PCT, help="Roofline saturation threshold %% to auto-skip (default 85.0)")
     p_scan.add_argument("--gpu", required=True, help="Target GPU preset (e.g. rtx_pro_4500, rtx_5070_ti, rtx_pro_5000, rtx_5090)")
     p_scan.add_argument("--steps", type=int, default=None, help="Decode/verify steps in trace for per-step us normalization")
     p_scan.add_argument("--plateau-limit", type=int, default=3, help="Stop after N consecutive noise/regression rejections")

@@ -220,6 +220,69 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(state_end, "STOP_PLATEAU_REACHED")
             self.assertIsNone(it_end)
 
+    def test_cuda_next_ncu_skips_saturated_top_ms_and_ranks_by_pure_slack(self) -> None:
+        import argparse
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "trace.sqlite"
+            ncu_csv = Path(td) / "ncu.csv"
+            ledger_p = Path(td) / "ledger.json"
+
+            conn = sqlite3.connect(str(db))
+            conn.execute("CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT)")
+            conn.execute(
+                """CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (
+                    demangledName INTEGER, start INTEGER, end INTEGER,
+                    registersPerThread INTEGER, staticSharedMemory INTEGER, dynamicSharedMemory INTEGER,
+                    gridX INTEGER, gridY INTEGER, gridZ INTEGER,
+                    blockX INTEGER, blockY INTEGER, blockZ INTEGER,
+                    streamId INTEGER, graphId INTEGER
+                )"""
+            )
+            conn.executemany(
+                "INSERT INTO StringIds VALUES (?, ?)",
+                [
+                    (1, "void saturated_moe_gemm(float*)"),   # #1 in Nsys ms (100 us/step), eta=0.92 -> SKIP!
+                    (2, "void mid_attn_kernel(float*)"),      # #2 in Nsys ms (50 us/step), eta=0.70 -> Slack = 15 us
+                    (3, "void low_eta_qsa_kernel(float*)"),   # #3 in Nsys ms (40 us/step), eta=0.15 -> Slack = 34 us (#1!)
+                ],
+            )
+            # Single clean step (gaps > 50 us so no micro-pair edges are synthesized)
+            conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1, 1000000, 1100000, 64, 0, 16384, 82, 1, 1, 128, 1, 1, 1, 1)")
+            conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2, 1200000, 1250000, 64, 0, 16384, 82, 1, 1, 128, 1, 1, 1, 1)")
+            conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (3, 1400000, 1440000, 64, 0, 16384, 82, 1, 1, 128, 1, 1, 1, 1)")
+            conn.commit()
+            conn.close()
+
+            ncu_csv.write_text(
+                "Kernel Name,Metric Name,Metric Value\n"
+                "void saturated_moe_gemm(float*),dram__throughput.avg.pct_of_peak_sustained_elapsed,92.0\n"
+                "void mid_attn_kernel(float*),sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active,70.0\n"
+                "void low_eta_qsa_kernel(float*),dram__throughput.avg.pct_of_peak_sustained_elapsed,15.0\n",
+                encoding="utf-8",
+            )
+
+            rc = cuda_next.cmd_scan(argparse.Namespace(
+                sqlite=str(db), binary=None, sass_file=None, res_file=None,
+                ncu_csv=str(ncu_csv), saturation_pct=85.0,
+                gpu="rtx_pro_4500", steps=1, plateau_limit=3, ledger=str(ledger_p), json=True,
+            ))
+            self.assertEqual(rc, 0)
+            led = json.loads(ledger_p.read_text(encoding="utf-8"))
+
+            # 1. Top-ms kernel (100 us) at 92% utilization MUST be auto-skipped!
+            skipped_names = [s["target"] for s in led["saturated_skipped"]]
+            self.assertEqual(skipped_names, ["saturated_moe_gemm"])
+            item_targets = [it["target"] for it in led["items"]]
+            self.assertNotIn("saturated_moe_gemm", item_targets)
+
+            # 2. #3 in Nsys ms (40 us, eta=0.15 -> Slack=34 us) MUST rank BEFORE #2 in Nsys ms (50 us, eta=0.70 -> Slack=15 us)!
+            self.assertEqual(led["items"][0]["target"], "low_eta_qsa_kernel")
+            self.assertAlmostEqual(led["items"][0]["est_save_us_per_step"], 34.0, places=1)
+            self.assertEqual(led["items"][1]["target"], "mid_attn_kernel")
+            self.assertAlmostEqual(led["items"][1]["est_save_us_per_step"], 15.0, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

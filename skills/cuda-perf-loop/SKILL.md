@@ -23,11 +23,12 @@ CUDA_NEXT="$HOME/.gemini/config/plugins/lean-verified-factory/scripts/cuda_next.
 python3 "$CUDA_NEXT" scan \
   --sqlite trace_node.sqlite \
   --binary target/release/kernels.cubin \
+  --ncu-csv ncu_roofline.csv \
   --gpu rtx_pro_4500 \
   --steps 128 \
   --ledger opt_ledger.json
 ```
-*(Supported `--gpu` presets include `rtx_pro_4500`, `rtx_5070_ti`, `rtx_pro_5000`, `rtx_5090`, `rtx_pro_6000`, `rtx_5060_ti`.)*
+*(When `--ncu-csv` is provided from `ncu --csv --metrics dram__throughput.avg.pct_of_peak_sustained_elapsed,sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active`, kernels at `>= 85%` utilization are automatically skipped as near-Roofline saturated, and unsaturated kernels are ranked strictly by physical headroom `Slack = Nsys_us * (1 - eta)`. Supported `--gpu` presets include `rtx_pro_4500`, `rtx_5070_ti`, `rtx_pro_5000`, `rtx_5090`, `rtx_pro_6000`, `rtx_5060_ti`.)*
 
 ### 2. Request Your Single Next Assignment
 ```bash
