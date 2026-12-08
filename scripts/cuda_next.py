@@ -215,6 +215,7 @@ def parse_sass_and_resources(binary: str | None, sass_file: str | None, res_file
         "regs": 0, "smem_static": 0, "stack": 0, "spill_stores": 0, "spill_loads": 0,
         "call_rel_noinc": 0, "stl_ldl": 0, "odd_ur_ldgsts": 0,
         "plain_fp_mma": 0, "blockscale_mma": 0, "narrow_ldg": 0, "wide_ldg": 0,
+        "pdl_ops": 0,
     })
 
     cur_fn: str | None = None
@@ -254,6 +255,8 @@ def parse_sass_and_resources(binary: str | None, sass_file: str | None, res_file
         d = info[cur_fn]
         if op.startswith("CALL.REL.NOINC"):
             d["call_rel_noinc"] += 1
+        if op.startswith("GRIDDEPCONTROL"):
+            d["pdl_ops"] += 1
         if op.startswith(("STL", "LDL")):
             d["stl_ldl"] += 1
         m_ur = odd_ur_re.search(op + rest)
@@ -272,7 +275,12 @@ def parse_sass_and_resources(binary: str | None, sass_file: str | None, res_file
     return dict(info)
 
 
-def parse_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
+def parse_nsys_sqlite(
+    sqlite_path: Path,
+    start_ns: int | None = None,
+    end_ns: int | None = None,
+    steady_state_auto: bool = True,
+) -> dict[str, Any]:
     conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
     cur = conn.cursor()
     tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -312,22 +320,46 @@ def parse_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
         ORDER BY k.start ASC
     """
 
+    raw_rows = list(cur.execute(q))
+
+    # Feedback #2: Auto-detect steady-state CUDA Graph replay window to exclude one-time startup HtoD/Memset/Prefill!
+    win_start = start_ns
+    win_end = end_ns
+    graph_starts = [int(r[1]) for r in raw_rows if int(r[9] or 0) != 0]
+    graph_ends = [int(r[2]) for r in raw_rows if int(r[9] or 0) != 0]
+    any_graph_seen = len(graph_starts) > 0
+    auto_window_applied = False
+    if steady_state_auto and any_graph_seen and win_start is None and win_end is None:
+        win_start = min(graph_starts)
+        win_end = max(graph_ends)
+        auto_window_applied = True
+
+    def in_window(s_val: int, e_val: int) -> tuple[int, int] | None:
+        cs = max(s_val, win_start) if win_start is not None else s_val
+        ce = min(e_val, win_end) if win_end is not None else e_val
+        return (cs, ce) if ce > cs else None
+
     kernels: dict[str, dict[str, Any]] = defaultdict(lambda: {
         "ns": 0, "count": 0, "regs": 0, "static_smem": 0, "dynamic_smem": 0,
         "grids": Counter(), "threads": 128, "in_graph": 0, "out_graph": 0,
+        "durations_ns": [],
     })
     by_stream: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
     total_kernel_ns = 0
-    any_graph_seen = False
 
-    for kname, s_ns, e_ns, regs, s_smem, d_smem, grid, threads, stream_id, graph_id in cur.execute(q):
-        dur = max(0, int(e_ns) - int(s_ns))
+    for kname, s_ns, e_ns, regs, s_smem, d_smem, grid, threads, stream_id, graph_id in raw_rows:
+        clipped = in_window(int(s_ns), int(e_ns))
+        if clipped is None:
+            continue
+        cs, ce = clipped
+        dur = max(0, ce - cs)
         sname = short_kernel_name(str(kname))
         total_kernel_ns += dur
         st = kernels[sname]
         st["full_name"] = str(kname)
         st["ns"] += dur
         st["count"] += 1
+        st["durations_ns"].append(dur)
         st["regs"] = max(st["regs"], int(regs or 0))
         st["static_smem"] = max(st["static_smem"], int(s_smem or 0))
         st["dynamic_smem"] = max(st["dynamic_smem"], int(d_smem or 0))
@@ -335,10 +367,9 @@ def parse_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
         st["threads"] = int(threads or 128)
         if int(graph_id or 0) != 0:
             st["in_graph"] += 1
-            any_graph_seen = True
         else:
             st["out_graph"] += 1
-        by_stream[int(stream_id or 0)].append((int(s_ns), int(e_ns), sname))
+        by_stream[int(stream_id or 0)].append((cs, ce, sname))
 
     # Detect back-to-back micro-kernel pairs & inter-kernel launch/drain gaps on each stream
     micro_pair_bubbles_ns: Counter[tuple[str, str]] = Counter()
@@ -350,9 +381,7 @@ def parse_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
             d1 = e1 - s1
             d2 = e2 - s2
             gap = max(0, s2 - e1)
-            # Micro-kernel (< 10 us) adjacent edge with <= 50 us launch/drain gap
             if (d1 < 10_000 or d2 < 10_000) and gap <= 50_000:
-                # Recoverable cost = inter-kernel gap + ~1.5 us launch/drain tax
                 micro_pair_bubbles_ns[(n1, n2)] += gap + min(1500, min(d1, d2) // 2)
                 micro_pair_counts[(n1, n2)] += 1
 
@@ -360,23 +389,35 @@ def parse_nsys_sqlite(sqlite_path: Path) -> dict[str, Any]:
     if "CUPTI_ACTIVITY_KIND_MEMCPY" in tables:
         kind_map = {1: "HtoD", 2: "DtoH", 8: "DtoD"}
         for ckind, nbytes, s_ns, e_ns in cur.execute("SELECT copyKind, bytes, start, end FROM CUPTI_ACTIVITY_KIND_MEMCPY"):
+            clipped = in_window(int(s_ns), int(e_ns))
+            if clipped is None:
+                continue
+            cs, ce = clipped
+            raw_dur = max(1, int(e_ns) - int(s_ns))
+            frac = (ce - cs) / raw_dur
             lbl = kind_map.get(int(ckind or 0), f"Kind_{ckind}")
             ms = memcpy_stats[lbl]
             ms["count"] += 1
-            ms["ns"] += max(0, int(e_ns) - int(s_ns))
-            ms["bytes"] += int(nbytes or 0)
+            ms["ns"] += max(0, ce - cs)
+            ms["bytes"] += int(round(float(nbytes or 0) * frac))
 
     memset_stats = {"count": 0, "ns": 0, "bytes": 0}
     if "CUPTI_ACTIVITY_KIND_MEMSET" in tables:
         for nbytes, s_ns, e_ns in cur.execute("SELECT bytes, start, end FROM CUPTI_ACTIVITY_KIND_MEMSET"):
+            clipped = in_window(int(s_ns), int(e_ns))
+            if clipped is None:
+                continue
+            cs, ce = clipped
             memset_stats["count"] += 1
-            memset_stats["ns"] += max(0, int(e_ns) - int(s_ns))
+            memset_stats["ns"] += max(0, ce - cs)
             memset_stats["bytes"] += int(nbytes or 0)
 
     conn.close()
     return {
         "total_kernel_ns": total_kernel_ns,
         "any_graph_seen": any_graph_seen,
+        "steady_window_ns": (win_start, win_end) if (win_start is not None or win_end is not None) else None,
+        "auto_window_applied": auto_window_applied,
         "kernels": dict(kernels),
         "micro_pair_bubbles_ns": micro_pair_bubbles_ns,
         "micro_pair_counts": micro_pair_counts,
@@ -430,6 +471,32 @@ def build_findings(
         user_smem = s_smem + d_smem
         threads = kst["threads"] if kst else 128
         occ = compute_sm_occupancy(arch, threads, regs, user_smem)
+
+        # Rule 0 (Feedback #4): P0 HostPinned / UVA PCIe Spill Bimodal Latency Outlier Detector!
+        if kst and len(kst.get("durations_ns", [])) >= 8:
+            durs = sorted(kst["durations_ns"])
+            p25_ns = max(1, durs[len(durs) // 4])
+            slow_outliers = [d for d in durs if d >= p25_ns * 4 and (d - p25_ns) >= 20_000]
+            # If a subset of layer launches (5%..75%) take >= 4x longer than resident launches, it's a VRAM->HostPinned spill cliff!
+            if slow_outliers and (0.04 <= len(slow_outliers) / len(durs) <= 0.80):
+                excess_us = (sum(d - p25_ns for d in slow_outliers) / 1000.0) / norm_steps
+                if excess_us >= 5.0:
+                    max_us = max(slow_outliers) / 1000.0
+                    fast_us = p25_ns / 1000.0
+                    findings.append({
+                        "tier": "P0_BLOCKER",
+                        "category": "HOST_PINNED_PCIE_SPILL_OUTLIER",
+                        "target": kname,
+                        "est_save_us_per_step": round(excess_us, 2),
+                        "evidence": (
+                            f"{len(slow_outliers)}/{len(durs)} launches spike to up to {max_us:.1f} us vs resident p25={fast_us:.1f} us "
+                            f"({max_us/fast_us:.1f}x bimodal slowdown; ~{excess_us:.1f} us/step PCIe/UVA spill penalty)"
+                        ),
+                        "prescription": (
+                            "Eliminate HostPinned/UVA PCIe read spill: audit per-layer VRAM budget sizing (avoid worst-case layer over-estimation), "
+                            "pack cold KV/Engram out of VRAM, or enable Bevy async HtoD runahead expert caching so all active layers run VRAM-resident."
+                        ),
+                    })
 
         # Rule 1: P0 Register Spills / Un-inlined CALL.REL.NOINC / Odd-UR LDGSTS
         if sst:
@@ -494,19 +561,34 @@ def build_findings(
                 })
                 specific_emitted = True
 
-        # Rule 3: P1 SM120 64 KiB SMEM/SM Cliff (64 -> 100 KiB carveout drops L1 64 -> 28 KiB)
+        # Rule 3 (Feedback #3): SM120 64 KiB SMEM/SM Cliff — separate L1-sensitive TC GEMM/Attn vs weight-streaming B=1 SIMT GEMV!
         if arch == "sm_120" and occ["needed_smem_bytes"] > 65536 and (kst is None or per_step_us >= 1.0):
             target_per_cta = (65536 // occ["ctas_per_sm"]) - RESERVED_SMEM_PER_CTA
             excess_per_cta = max(1, user_smem - target_per_cta)
-            save_est = pure_slack_us if pure_slack_us is not None else max(per_step_us * 0.18, 3.0)
+            k_low = kname.lower()
+            has_tc_mma = bool(sst and (sst["plain_fp_mma"] + sst["blockscale_mma"] > 0))
+            is_attn_like = any(tok in k_low for tok in ("attn", "qsa", "flash", "mha", "gqa", "prefill", "gemm"))
+            is_streaming_gemv = ("gemv" in k_low) or (sst is not None and not has_tc_mma and not is_attn_like)
+
+            if is_streaming_gemv:
+                cliff_tier = "P2_MEDIUM"
+                cliff_cat = "SM120_64KB_SMEM_CLIFF_STREAMING_GEMV"
+                save_est = (pure_slack_us * 0.25) if pure_slack_us is not None else max(per_step_us * 0.03, 1.0)
+                l1_note = " (weight-streaming SIMT GEMV: low L1 reuse sensitivity unless 2-CTA occupancy unlocks latency hiding)"
+            else:
+                cliff_tier = "P1_HIGH"
+                cliff_cat = "SM120_64KB_SMEM_CLIFF"
+                save_est = pure_slack_us if pure_slack_us is not None else max(per_step_us * 0.18, 3.0)
+                l1_note = ""
+
             findings.append({
-                "tier": "P1_HIGH",
-                "category": "SM120_64KB_SMEM_CLIFF",
+                "tier": cliff_tier,
+                "category": cliff_cat,
                 "target": kname,
                 "est_save_us_per_step": round(save_est, 2),
                 "evidence": (
                     f"user_smem={user_smem} B (+1024 B rsvd) x {occ['ctas_per_sm']} CTA/SM = {occ['needed_smem_bytes']} B "
-                    f"-> triggers 100 KiB carveout, slashing L1 cache from 64 KiB to {occ['l1_kb']} KiB (-56%)"
+                    f"-> triggers 100 KiB carveout, slashing L1 cache from 64 KiB to {occ['l1_kb']} KiB (-56%){l1_note}"
                     + (f"; eta={100*eta:.1f}%, Slack={pure_slack_us:.1f} us/step" if eta is not None else "")
                 ),
                 "prescription": (
@@ -588,9 +670,14 @@ def build_findings(
                 ),
             })
 
-    # Rule 4: P1 Back-to-Back Micro-Kernel Launch Storm (< 10 us pairs)
+    # Rule 4 (Feedback #1): P1 Back-to-Back Micro-Kernel Launch Storm — skip edges already using SASS GRIDDEPCONTROL (PDL)!
     if nsys:
-        for (k1, k2), b_ns in nsys["micro_pair_bubbles_ns"].most_common(6):
+        for (k1, k2), b_ns in nsys["micro_pair_bubbles_ns"].most_common(12):
+            s1 = match_sass_entry(k1, sass_map)
+            s2 = match_sass_entry(k2, sass_map)
+            if s1 and s2 and s1.get("pdl_ops", 0) > 0 and s2.get("pdl_ops", 0) > 0:
+                # Edge already launches with Blackwell PDL overlap; do not waste ABBA cycles re-proposing PDL!
+                continue
             cnt = nsys["micro_pair_counts"][(k1, k2)]
             save_us = (b_ns / 1000.0) / norm_steps
             if cnt >= max(4, norm_steps // 2) and save_us >= 1.5:
@@ -599,10 +686,10 @@ def build_findings(
                     "category": "MICRO_KERNEL_FUSION_OR_PDL",
                     "target": f"{k1} -> {k2}",
                     "est_save_us_per_step": round(save_us, 2),
-                    "evidence": f"Back-to-back micro-kernel edge executed {cnt} times (~{save_us:.1f} us/step launch+drain bubble)",
+                    "evidence": f"Non-PDL back-to-back micro-kernel edge executed {cnt} times (~{save_us:.1f} us/step launch+drain bubble)",
                     "prescription": (
                         f"Fuse `{k1}` directly into `{k2}` (register/SMEM producer-consumer fusion) or enable Blackwell PDL "
-                        "(`cudaGridDependencySynchronize` with static weight preload before `pdl_wait()`)."
+                        "(`cudaGridDependencySynchronize` / `GRIDDEPCONTROL` with static weight preload before `pdl_wait()`)."
                     ),
                 })
 
@@ -658,7 +745,10 @@ def infer_steps(nsys: dict[str, Any] | None, explicit_steps: int | None) -> int:
 
 def cmd_scan(args: argparse.Namespace) -> int:
     gpu_key, gpu = resolve_gpu(args.gpu)
-    nsys = parse_nsys_sqlite(Path(args.sqlite)) if args.sqlite else None
+    start_ns = getattr(args, "start_ns", None)
+    end_ns = getattr(args, "end_ns", None)
+    steady_auto = not getattr(args, "no_steady_state_auto", False)
+    nsys = parse_nsys_sqlite(Path(args.sqlite), start_ns=start_ns, end_ns=end_ns, steady_state_auto=steady_auto) if args.sqlite else None
     sass_map = parse_sass_and_resources(args.binary, args.sass_file, args.res_file)
     ncu_map = parse_ncu_csv(Path(args.ncu_csv)) if getattr(args, "ncu_csv", None) else {}
     if not nsys and not sass_map:
@@ -679,6 +769,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         "plateau_limit": args.plateau_limit,
         "consecutive_noise_rejections": 0,
         "total_kernel_us_per_step": round((nsys["total_kernel_ns"] / 1000.0) / steps, 2) if nsys else None,
+        "steady_window_ns": nsys.get("steady_window_ns") if nsys else None,
+        "auto_window_applied": nsys.get("auto_window_applied", False) if nsys else False,
         "saturated_skipped": saturated_skipped,
         "items": items,
     }
@@ -885,6 +977,9 @@ def main() -> int:
     p_scan.add_argument("--res-file", default=None, help="Saved `cuobjdump -res-usage` text output")
     p_scan.add_argument("--ncu-csv", default=None, help="Optional `ncu --csv` output to skip >=85%% saturated kernels & rank strictly by Slack = Nsys_us * (1 - eta)")
     p_scan.add_argument("--saturation-pct", type=float, default=DEFAULT_SATURATION_PCT, help="Roofline saturation threshold %% to auto-skip (default 85.0)")
+    p_scan.add_argument("--start-ns", type=int, default=None, help="Optional trace start timestamp (ns) for steady-state windowing")
+    p_scan.add_argument("--end-ns", type=int, default=None, help="Optional trace end timestamp (ns) for steady-state windowing")
+    p_scan.add_argument("--no-steady-state-auto", action="store_true", help="Disable automatic windowing to CUDA Graph replay span")
     p_scan.add_argument("--gpu", required=True, help="Target GPU preset (e.g. rtx_pro_4500, rtx_5070_ti, rtx_pro_5000, rtx_5090)")
     p_scan.add_argument("--steps", type=int, default=None, help="Decode/verify steps in trace for per-step us normalization")
     p_scan.add_argument("--plateau-limit", type=int, default=3, help="Stop after N consecutive noise/regression rejections")

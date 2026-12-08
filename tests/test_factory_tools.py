@@ -283,6 +283,121 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(led["items"][1]["target"], "mid_attn_kernel")
             self.assertAlmostEqual(led["items"][1]["est_save_us_per_step"], 15.0, places=1)
 
+    def test_cuda_next_v040_field_feedback_rules(self) -> None:
+        import argparse
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "trace.sqlite"
+            res_txt = Path(td) / "res.txt"
+            sass_txt = Path(td) / "sass.txt"
+            ledger_p = Path(td) / "ledger.json"
+
+            conn = sqlite3.connect(str(db))
+            conn.execute("CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT)")
+            conn.execute(
+                """CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL (
+                    demangledName INTEGER, start INTEGER, end INTEGER,
+                    registersPerThread INTEGER, staticSharedMemory INTEGER, dynamicSharedMemory INTEGER,
+                    gridX INTEGER, gridY INTEGER, gridZ INTEGER,
+                    blockX INTEGER, blockY INTEGER, blockZ INTEGER,
+                    streamId INTEGER, graphId INTEGER
+                )"""
+            )
+            conn.execute("CREATE TABLE CUPTI_ACTIVITY_KIND_MEMCPY (copyKind INTEGER, bytes INTEGER, start INTEGER, end INTEGER)")
+            conn.execute("CREATE TABLE CUPTI_ACTIVITY_KIND_MEMSET (bytes INTEGER, start INTEGER, end INTEGER)")
+            conn.executemany(
+                "INSERT INTO StringIds VALUES (?, ?)",
+                [
+                    (1, "void flist_moe_decode(float*)"),       # Bimodal VRAM (20 us) vs HostPinned spill (220 us)!
+                    (2, "void pdl_norm(float*)"),               # Already has GRIDDEPCONTROL
+                    (3, "void pdl_hc_inj(float*)"),             # Already has GRIDDEPCONTROL
+                    (4, "void nonpdl_pre(float*)"),             # True non-PDL micro edge
+                    (5, "void nonpdl_post(float*)"),            # True non-PDL micro edge
+                    (6, "void q4_bq_gemv_stream(float*)"),      # Weight-streaming B=1 SIMT GEMV >64KB -> P2_MEDIUM
+                    (7, "void q4_tc_gemm(float*)"),             # TC MMA GEMM >64KB -> P1_HIGH
+                ],
+            )
+
+            # Startup noise BEFORE first CUDA Graph launch (t < 10_000_000): 25 GB HtoD + 50 memsets -> MUST be clipped out!
+            conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_MEMCPY VALUES (1, 2500000000, 100000, 5000000)")
+            for i in range(50):
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_MEMSET VALUES (1048576, ?, ?)", (5100000 + i * 5000, 5103000 + i * 5000))
+
+            # Steady-state CUDA Graph replay (graphId = 1, t >= 10_000_000)
+            t = 10_000_000
+            for step in range(8):
+                # 3 resident launches (20 us) + 1 spilled launch (220 us = 11x slower!) per step
+                for sub in range(4):
+                    dur = 220_000 if sub == 3 else 20_000
+                    conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1, ?, ?, 64, 0, 16384, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + dur))
+                    t += dur + 60_000
+                # Already-PDL micro pair (4 us each, 3 us gap)
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2, ?, ?, 32, 0, 0, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + 4_000))
+                t += 7_000
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (3, ?, ?, 32, 0, 0, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + 4_000))
+                t += 70_000
+                # Non-PDL micro pair (4 us each, 3 us gap)
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (4, ?, ?, 32, 0, 0, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + 4_000))
+                t += 7_000
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (5, ?, ?, 32, 0, 0, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + 4_000))
+                t += 70_000
+                # Both >64 KiB SMEM (67584 B), one is streaming SIMT GEMV, one is TC MMA GEMM
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (6, ?, ?, 96, 0, 67584, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + 50_000))
+                t += 110_000
+                conn.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (7, ?, ?, 96, 0, 67584, 70, 1, 1, 128, 1, 1, 7, 1)", (t, t + 50_000))
+                t += 110_000
+            conn.commit()
+            conn.close()
+
+            res_txt.write_text(
+                "Function pdl_norm:\nREG:32 STACK:0 SHARED:0\n"
+                "Function pdl_hc_inj:\nREG:32 STACK:0 SHARED:0\n"
+                "Function nonpdl_pre:\nREG:32 STACK:0 SHARED:0\n"
+                "Function nonpdl_post:\nREG:32 STACK:0 SHARED:0\n"
+                "Function q4_bq_gemv_stream:\nREG:96 STACK:0 SHARED:0\n"
+                "Function q4_tc_gemm:\nREG:96 STACK:0 SHARED:0\n",
+                encoding="utf-8",
+            )
+            sass_txt.write_text(
+                "\t\tFunction : pdl_norm\n\t/*0010*/ GRIDDEPCONTROL.LAUNCH_DEPENDENTS ;\n"
+                "\t\tFunction : pdl_hc_inj\n\t/*0010*/ GRIDDEPCONTROL.WAIT ;\n"
+                "\t\tFunction : nonpdl_pre\n\t/*0010*/ FADD R0, R1, R2 ;\n"
+                "\t\tFunction : nonpdl_post\n\t/*0010*/ FADD R0, R1, R2 ;\n"
+                "\t\tFunction : q4_bq_gemv_stream\n\t/*0010*/ FFMA R4, R2, R3, R4 ;\n"
+                "\t\tFunction : q4_tc_gemm\n\t/*0010*/ OMMA.16832.F32.MX R8, R4, R6, R8 ;\n",
+                encoding="utf-8",
+            )
+
+            rc = cuda_next.cmd_scan(argparse.Namespace(
+                sqlite=str(db), binary=None, sass_file=str(sass_txt), res_file=str(res_txt),
+                ncu_csv=None, saturation_pct=85.0, start_ns=None, end_ns=None, no_steady_state_auto=False,
+                gpu="rtx_pro_4500", steps=8, plateau_limit=3, ledger=str(ledger_p), json=True,
+            ))
+            self.assertEqual(rc, 0)
+            led = json.loads(ledger_p.read_text(encoding="utf-8"))
+            self.assertTrue(led["auto_window_applied"])
+
+            # Feedback #4: HostPinned/PCIe bimodal spill MUST be #1 P0_BLOCKER!
+            self.assertEqual(led["items"][0]["tier"], "P0_BLOCKER")
+            self.assertEqual(led["items"][0]["category"], "HOST_PINNED_PCIE_SPILL_OUTLIER")
+            self.assertEqual(led["items"][0]["target"], "flist_moe_decode")
+
+            # Feedback #2: Startup memsets/HtoD before graph replay MUST NOT trigger REPEATED_MEMSET!
+            cats = {it["category"] for it in led["items"]}
+            self.assertNotIn("REPEATED_MEMSET_IN_HOT_PATH", cats)
+
+            # Feedback #1: Already-PDL pair filtered out, true non-PDL pair retained!
+            fusion_targets = [it["target"] for it in led["items"] if it["category"] == "MICRO_KERNEL_FUSION_OR_PDL"]
+            self.assertIn("nonpdl_pre -> nonpdl_post", fusion_targets)
+            self.assertNotIn("pdl_norm -> pdl_hc_inj", fusion_targets)
+
+            # Feedback #3: TC GEMM stays P1_HIGH SM120_64KB_SMEM_CLIFF; streaming GEMV demoted to P2_MEDIUM!
+            by_target = {it["target"]: it for it in led["items"] if "64KB_SMEM_CLIFF" in it["category"]}
+            self.assertEqual(by_target["q4_tc_gemm"]["tier"], "P1_HIGH")
+            self.assertEqual(by_target["q4_bq_gemv_stream"]["tier"], "P2_MEDIUM")
+            self.assertEqual(by_target["q4_bq_gemv_stream"]["category"], "SM120_64KB_SMEM_CLIFF_STREAMING_GEMV")
+
 
 if __name__ == "__main__":
     unittest.main()

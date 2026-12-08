@@ -34,7 +34,10 @@ python3 "$CUDA_NEXT" scan \
 ```bash
 python3 "$CUDA_NEXT" next --ledger opt_ledger.json
 ```
-- Returns **1 action** (`P0_BLOCKER` -> `P1_HIGH` -> `P2_MEDIUM`, sorted by `est_save_us_per_step`), with exact kernel/pair names and byte deltas (e.g. exact bytes to trim below the `sm_120` `64 KiB` SMEM cliff, or exact adjacent `<10 us` kernel pairs to fuse).
+- Returns **1 action** (`P0_BLOCKER` -> `P1_HIGH` -> `P2_MEDIUM`, sorted by `est_save_us_per_step`), with exact kernel/pair names and byte deltas:
+  - Auto-detects **`P0_BLOCKER: HOST_PINNED_PCIE_SPILL_OUTLIER`** when per-layer launches exhibit bimodal PCIe/UVA spill spikes (`>= 4x` resident `p25`).
+  - Auto-windows `MEMCPY`/`MEMSET`/`OUTSIDE_CUDA_GRAPH` to the steady-state CUDA Graph replay span (ignoring one-time model load `HtoD` & zero-init `memset`; override via `--start-ns`/`--end-ns` or `--no-steady-state-auto`).
+  - Filters out micro-kernel edges that already use Blackwell PDL (`GRIDDEPCONTROL` in SASS) and demotes low-L1-sensitivity weight-streaming SIMT `GEMV`s below L1-sensitive TC `GEMM`/Attention on the `sm_120` `64 KiB` SMEM cliff.
 - Change **only that single lever**. If `next` outputs `STOP_PLATEAU_REACHED` or `STOP_ALL_ITEMS_EXHAUSTED`, stop editing kernels.
 
 ### 3. Verify With `0-ULP` Parity + Interleaved ABBA
