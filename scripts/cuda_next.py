@@ -331,7 +331,10 @@ def parse_nsys_sqlite(
     auto_window_applied = False
     if steady_state_auto and any_graph_seen and win_start is None and win_end is None:
         win_start = min(graph_starts)
-        win_end = max(graph_ends)
+        raw_end = max(graph_ends)
+        # Include trailing epilogue DtoH / memset immediately following the final graph kernel launch
+        avg_graph_dur = max(50_000, (raw_end - win_start) // max(1, len(graph_starts)))
+        win_end = raw_end + avg_graph_dur * 2
         auto_window_applied = True
 
     def in_window(s_val: int, e_val: int) -> tuple[int, int] | None:
