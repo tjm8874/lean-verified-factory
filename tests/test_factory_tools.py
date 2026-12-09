@@ -553,7 +553,8 @@ class TestFactoryTools(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as td:
             env = dict(os.environ)
-            env.pop("ALLOW_SKIP_GATE1", None)
+            for k in ("ALLOW_SKIP_GATE1", "DIFF_TEST_CMD", "GUARD_MUTATION_CATALOG", "STATIC_CMD", "ABBA_CMD_A", "ABBA_CMD_B"):
+                env.pop(k, None)
             env["LEAN_SPEC_DIR"] = str(Path(td) / "nonexistent_spec")
             proc = subprocess.run(
                 ["bash", str(repo_root / "scripts" / "check_all_gates.sh")],

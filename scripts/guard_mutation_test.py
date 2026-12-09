@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tomllib
@@ -51,9 +52,24 @@ def run_guard_mutations(catalog_path: Path, repo_root: Path) -> dict:
             continue
 
         mutated = orig_text.replace(target, replacement, 1)
+        child_env = dict(os.environ)
+        child_env.pop("GUARD_MUTATION_CATALOG", None)
         try:
             fp.write_bytes(mutated.encode("utf-8"))
-            proc = subprocess.run(test_cmd, shell=True, cwd=str(repo_root), capture_output=True, text=True, timeout=120)
+            try:
+                proc = subprocess.run(
+                    test_cmd,
+                    shell=True,
+                    cwd=str(repo_root),
+                    env=child_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+            except subprocess.TimeoutExpired as exc:
+                survived += 1
+                results.append({"id": gid, "status": "TIMEOUT", "detail": f"Timed out after {exc.timeout}s"})
+                continue
             if proc.returncode != 0:
                 killed += 1
                 results.append({"id": gid, "status": "KILLED", "returncode": proc.returncode})
