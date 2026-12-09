@@ -43,3 +43,13 @@ Replace vague agent judgment with deterministic code gates. Keep agent discretio
 
 ### 4. Evaluate Agent & Skill Changes
 Run `python3 scripts/eval_agent_efficiency.py <transcript.jsonl>` after changing rules, skills, or models to verify that read-loop ratio, compaction rate, and turns-per-PR actually improved.
+
+### 5. API Server & Control-Plane Zero-Drift Blueprint (Gate 2E + Gate 5B)
+When the target codebase exposes an HTTP/SSE/RPC/MCP or CLI surface:
+1. **100% Theorem-to-API Boundary Map (Gate 2C)**: Every cataloged Lean 4 theorem must be asserted by name in HTTP/API boundary tests covering exact threshold off-by-one points (e.g., `7499` vs `7500` bps) and closed-enum rejections.
+2. **AST-Generated API Reference (`doc/*_API_Reference.md`, Gate 2E)**: Generate public API/MCP/CLI reference docs directly from the language AST (`go/ast`, Python `ast`, etc.) + OpenAPI spec; enforce byte-exact `--check` in CI.
+3. **Out-of-Process Zero-Drift Black-Box E2E (Gate 5B, Zero Core LOC Impact)**:
+   - Launch the real compiled static binary as a subprocess (real OS token permissions, CSP/DNS-rebinding/CSRF matrix, barrier-synchronized concurrency races, clean `SIGTERM` + DB `integrity_check`).
+   - **Anti-Silent-Ignore Request Check**: Validate every outbound E2E test JSON key against the handler's live AST request struct so `encoding/json`-style decoders never silently ignore renamed fields.
+   - **100% Positive Operation Lock**: Track `exercised_positive_ops == all_registered_ops` (HTTP routes, MCP tools, CLI subcommands) so adding an endpoint without a positive E2E case fails CI.
+4. **CI Supply-Chain & OS Containment Reference**: Before authoring GitHub Actions workflows, OS sandboxes (macOS Seatbelt SBPL / Linux `bubblewrap`), `git` subprocesses, or Go `netip` SSRF filters, consult [ci_and_sandbox_pitfalls.md](./references/ci_and_sandbox_pitfalls.md).

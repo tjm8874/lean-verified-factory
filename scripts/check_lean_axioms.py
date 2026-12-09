@@ -1,22 +1,61 @@
 #!/usr/bin/env python3
 """Lean 4 Whole-Workspace Axiom & Proof Integrity Audit (Gate 1).
 
-Scans all `.lean` files under a spec root for:
-  - `sorry` or `admit` (forbidden everywhere)
-  - `axiom` declarations outside an explicit allowlist file (e.g., Axioms.lean)
-  - `native_decide` usage (trust-base expansion; flagged unless explicitly allowed)
+Two-layer deterministic audit:
+  1. Lexical scan (always runs):
+     - `sorry` or `admit` (forbidden everywhere)
+     - `axiom` declarations with ANY modifiers/attributes (`protected`, `private`,
+       `noncomputable`, `unsafe`, `@[simp]`, etc.) outside path-pinned allowlist
+     - `native_decide`, `bv_decide` (trust-base expansion via compiler/SAT)
+     - `@[implemented_by ...]` and `@[extern ...]` (runtime vs kernel split)
+  2. Environment-level `collectAxioms` audit (`--env-check`, or auto via `check_all_gates.sh`):
+     - Runs `lake env lean --stdin` over compiled `.olean` modules and checks EVERY
+       declaration's `Lean.collectAxioms` against ONLY the 3 standard axioms:
+       `propext`, `Quot.sound`, `Classical.choice`.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 SORRY_RE = re.compile(r"\b(?:sorry|admit)\b")
-AXIOM_RE = re.compile(r"^\s*(?:private\s+)?axiom\s+([A-Za-z0-9_.']+)")
+# Matches `axiom <name>` even when preceded by attributes (`@[...]`) or modifiers
+# (`private`, `protected`, `noncomputable`, `unsafe`, `scoped`, `local`).
+AXIOM_RE = re.compile(
+    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|scoped|local)\s+)*axiom\s+([A-Za-z0-9_.']+)"
+)
 NATIVE_DECIDE_RE = re.compile(r"\bnative_decide\b")
+BV_DECIDE_RE = re.compile(r"\bbv_decide\b")
+IMPLEMENTED_BY_RE = re.compile(r"@\[[^\]]*\bimplemented_by\b[^\]]*\]")
+EXTERN_RE = re.compile(r"@\[[^\]]*\bextern\b[^\]]*\]")
+
+STANDARD_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
+
+ENV_AUDIT_LEAN_TEMPLATE = """import Lean
+{imports}
+
+open Lean in
+#eval show MetaM Unit from do
+  let env ← getEnv
+  let allowed : Std.HashSet Name := Std.HashSet.ofList [`propext, `Quot.sound, `Classical.choice]
+  let mut bad : Array String := #[]
+  for (declName, _) in env.constants.map₂.toList do
+    if declName.isInternal then continue
+    let axioms ← collectAxioms declName
+    for ax in axioms do
+      if !allowed.contains ax then
+        bad := bad.push s!"{{declName}}::{{ax}}"
+  if bad.isEmpty then
+    IO.println "ENV_AXIOM_AUDIT_PASS"
+  else
+    for item in bad do
+      IO.println s!"ENV_AXIOM_VIOLATION:{{item}}"
+    throw (IO.userError s!"Found {{bad.size}} unapproved axiom dependencies")
+"""
 
 
 def strip_lean_comments(text: str) -> list[tuple[int, str]]:
@@ -45,22 +84,42 @@ def strip_lean_comments(text: str) -> list[tuple[int, str]]:
     return out
 
 
-def audit_lean_dir(root: Path, allowed_axiom_files: set[str], allow_native_decide: bool) -> dict:
+def _normalize_rel(p: str) -> str:
+    return Path(p).as_posix().lstrip("./")
+
+
+def audit_lean_dir(
+    root: Path,
+    allowed_axiom_paths: set[str],
+    allow_native_decide: bool = False,
+    allow_bv_decide: bool = False,
+    allow_implemented_by: bool = False,
+    allow_extern: bool = False,
+) -> dict:
     findings: list[dict] = []
     file_count = 0
+    norm_allowed = {_normalize_rel(p) for p in allowed_axiom_paths}
+
     for fp in sorted(root.rglob("*.lean")):
         if ".lake" in fp.parts:
             continue
         file_count += 1
+        rel_posix = fp.relative_to(root).as_posix()
         text = fp.read_text(encoding="utf-8", errors="replace")
         for lineno, line in strip_lean_comments(text):
             if SORRY_RE.search(line):
-                findings.append({"file": str(fp), "line": lineno, "rule": "sorry_or_admit", "detail": line.strip()[:120]})
+                findings.append({"file": rel_posix, "line": lineno, "rule": "sorry_or_admit", "detail": line.strip()[:120]})
             m = AXIOM_RE.match(line)
-            if m and fp.name not in allowed_axiom_files:
-                findings.append({"file": str(fp), "line": lineno, "rule": "unapproved_axiom", "detail": m.group(1)})
+            if m and rel_posix not in norm_allowed:
+                findings.append({"file": rel_posix, "line": lineno, "rule": "unapproved_axiom", "detail": m.group(1)})
             if not allow_native_decide and NATIVE_DECIDE_RE.search(line):
-                findings.append({"file": str(fp), "line": lineno, "rule": "native_decide", "detail": line.strip()[:120]})
+                findings.append({"file": rel_posix, "line": lineno, "rule": "native_decide", "detail": line.strip()[:120]})
+            if not allow_bv_decide and BV_DECIDE_RE.search(line):
+                findings.append({"file": rel_posix, "line": lineno, "rule": "bv_decide", "detail": line.strip()[:120]})
+            if not allow_implemented_by and IMPLEMENTED_BY_RE.search(line):
+                findings.append({"file": rel_posix, "line": lineno, "rule": "implemented_by", "detail": line.strip()[:120]})
+            if not allow_extern and EXTERN_RE.search(line):
+                findings.append({"file": rel_posix, "line": lineno, "rule": "extern_attr", "detail": line.strip()[:120]})
     return {
         "status": "PASS" if not findings else "FAIL",
         "files_scanned": file_count,
@@ -69,15 +128,89 @@ def audit_lean_dir(root: Path, allowed_axiom_files: set[str], allow_native_decid
     }
 
 
+def run_env_axiom_audit(root: Path, modules: list[str]) -> dict:
+    """Run Lean 4 environment-level `collectAxioms` audit across compiled modules."""
+    if not modules:
+        # Infer top-level module names from .lean files under root
+        for fp in sorted(root.rglob("*.lean")):
+            if ".lake" in fp.parts or fp.name == "lakefile.lean":
+                continue
+            mod = ".".join(fp.relative_to(root).with_suffix("").parts)
+            modules.append(mod)
+    if not modules:
+        return {"status": "FAIL", "violations": 1, "findings": [{"rule": "env_no_modules", "detail": "No Lean modules found to import"}]}
+
+    imports = "\n".join(f"import {m}" for m in modules)
+    script = ENV_AUDIT_LEAN_TEMPLATE.format(imports=imports)
+    try:
+        proc = subprocess.run(
+            ["lake", "env", "lean", "--stdin"],
+            input=script,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except FileNotFoundError:
+        return {"status": "FAIL", "violations": 1, "findings": [{"rule": "env_lake_missing", "detail": "`lake` binary not found on PATH"}]}
+    except subprocess.TimeoutExpired:
+        return {"status": "FAIL", "violations": 1, "findings": [{"rule": "env_timeout", "detail": "lake env lean timed out"}]}
+
+    findings: list[dict] = []
+    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+        if line.startswith("ENV_AXIOM_VIOLATION:"):
+            payload = line.split(":", 1)[1].strip()
+            findings.append({"rule": "env_unapproved_axiom", "detail": payload})
+    if proc.returncode != 0 and not findings:
+        findings.append({"rule": "env_audit_error", "detail": (proc.stderr or proc.stdout).strip()[:240]})
+    return {
+        "status": "PASS" if proc.returncode == 0 and not findings else "FAIL",
+        "modules_checked": len(modules),
+        "violations": len(findings),
+        "findings": findings,
+    }
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit Lean 4 modules for sorry, axioms, and native_decide.")
+    parser = argparse.ArgumentParser(description="Audit Lean 4 modules for sorry, axioms, trust-base escapes, and env collectAxioms.")
     parser.add_argument("spec_dir", help="Root directory containing .lean files")
-    parser.add_argument("--allow-axioms-in", action="append", default=["Axioms.lean"], help="Filenames permitted to declare axioms")
+    parser.add_argument(
+        "--allow-axioms-in",
+        action="append",
+        default=[],
+        help="Exact relative paths (under spec_dir) permitted to declare axioms (e.g. Core/Axioms.lean). Bare filenames only match root.",
+    )
     parser.add_argument("--allow-native-decide", action="store_true", help="Allow native_decide without failing")
+    parser.add_argument("--allow-bv-decide", action="store_true", help="Allow bv_decide without failing")
+    parser.add_argument("--allow-implemented-by", action="store_true", help="Allow @[implemented_by] without failing")
+    parser.add_argument("--allow-extern", action="store_true", help="Allow @[extern] without failing")
+    parser.add_argument("--env-check", action="store_true", help="Also run `lake env lean` collectAxioms audit (only propext/Quot.sound/Classical.choice)")
+    parser.add_argument("--module", action="append", default=[], help="Module(s) to import during --env-check (defaults to all .lean modules)")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     args = parser.parse_args()
 
-    res = audit_lean_dir(Path(args.spec_dir), set(args.allow_axioms_in), args.allow_native_decide)
+    root = Path(args.spec_dir)
+    if not root.is_dir():
+        err = {"status": "FAIL", "violations": 1, "findings": [{"rule": "missing_spec_dir", "detail": f"Spec dir not found: {root}"}]}
+        print(json.dumps(err, indent=2) if args.json else f"LEAN AXIOM AUDIT FAIL: Spec dir not found: {root}")
+        return 1
+
+    res = audit_lean_dir(
+        root,
+        set(args.allow_axioms_in),
+        allow_native_decide=args.allow_native_decide,
+        allow_bv_decide=args.allow_bv_decide,
+        allow_implemented_by=args.allow_implemented_by,
+        allow_extern=args.allow_extern,
+    )
+    if args.env_check:
+        env_res = run_env_axiom_audit(root, list(args.module))
+        res["env_check"] = env_res
+        if env_res["status"] != "PASS":
+            res["status"] = "FAIL"
+            res["violations"] += env_res["violations"]
+            res["findings"].extend(env_res["findings"])
+
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -86,7 +219,8 @@ def main() -> int:
         else:
             print(f"LEAN AXIOM AUDIT FAIL ({res['violations']} violations in {res['files_scanned']} files):")
             for f in res["findings"]:
-                print(f"  [{f['rule']}] {f['file']}:{f['line']} -> {f['detail']}")
+                loc = f"{f['file']}:{f['line']}" if "file" in f else "env"
+                print(f"  [{f['rule']}] {loc} -> {f['detail']}")
     return 0 if res["status"] == "PASS" else 1
 
 

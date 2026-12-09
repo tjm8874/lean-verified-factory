@@ -22,6 +22,8 @@ DEFAULT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("openai_or_api_sk", re.compile(r"\bsk-[A-Za-z0-9_-]{24,}\b")),
     ("private_key_header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
 ]
+UNPINNED_GH_ACTION_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)")
+PINNED_SHA_RE = re.compile(r"@[0-9a-fA-F]{40}$")
 
 SKIP_DIRS = {".git", "target", "node_modules", ".lake", "__pycache__", ".venv", "venv"}
 TEXT_EXTS = {
@@ -58,9 +60,21 @@ def scan_path(root: Path, max_file_kib: int, extra_patterns: list[tuple[str, re.
             text = fp.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        is_gh_workflow = ".github" in fp.parts and "workflows" in fp.parts and fp.suffix.lower() in {".yml", ".yaml"}
         for lineno, line in enumerate(text.splitlines(), 1):
             if "hygiene:allow" in line:
                 continue
+            if is_gh_workflow:
+                m_act = UNPINNED_GH_ACTION_RE.match(line)
+                if m_act:
+                    target = m_act.group(1).strip("'\"")
+                    if not target.startswith("./") and not target.startswith("docker://") and not PINNED_SHA_RE.search(target):
+                        findings.append({
+                            "file": str(fp),
+                            "line": lineno,
+                            "rule": "unpinned_github_action",
+                            "detail": f"Action '{target}' must be pinned to a 40-char commit SHA",
+                        })
             for rule_name, regex in patterns:
                 if regex.search(line):
                     findings.append({

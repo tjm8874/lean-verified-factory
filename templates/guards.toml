@@ -1,0 +1,10 @@
+# Guard Mutation Test Catalog (Gate 3)
+# Each [[guard]] mutates ONE critical safety/gate line and asserts that `test_cmd`
+# FAILS (non-zero exit). If `test_cmd` still passes, the guard is dead/untested.
+
+[[guard]]
+id = "fail_closed_gate1_missing_spec"
+file = "scripts/check_all_gates.sh"
+target = "ALLOW_SKIP_GATE1=\"${ALLOW_SKIP_GATE1:-0}\""
+replacement = "ALLOW_SKIP_GATE1=\"${ALLOW_SKIP_GATE1:-1}\""
+test_cmd = "python3 -m unittest tests.test_factory_tools.TestFactoryTools.test_gate1_is_fail_closed_by_default"

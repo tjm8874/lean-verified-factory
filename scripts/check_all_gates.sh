@@ -1,27 +1,51 @@
 #!/usr/bin/env bash
-# One-command 5-Machine-Gate deterministic runner.
+# One-command 5-Machine-Gate deterministic runner (fail-closed Gate 1).
 # Customize via environment variables so any repository can adopt it cleanly:
-#   LEAN_SPEC_DIR   (default: spec)          — Gate 1: Lean 4 axiom audit + `lake build`
-#   STATIC_CMD      (optional)               — Gate 2: e.g. "cargo clippy -- -D warnings"
-#   DIFF_TEST_CMD   (optional)               — Gate 3: differential / golden parity command
-#   ABBA_CMD_A / ABBA_CMD_B (optional)       — Gate 4: interleaved ABBA perf gate
-#   HYGIENE_ROOT    (default: .)             — Gate 5: hygiene + immutable core check
+#   LEAN_SPEC_DIR            (default: spec) — Gate 1: Lean 4 lexical + env collectAxioms + `lake build`
+#   ALLOW_SKIP_GATE1         (default: 0)    — MUST be explicitly set to 1 to skip missing spec/lake
+#   LEAN_ENV_AXIOM_AUDIT     (default: 1)    — Run environment-level `collectAxioms` when lake builds
+#   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker" or "con-ron" for independent kernel re-check
+#   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
+#   STATIC_CMD               (optional)      — Gate 2: e.g. "cargo clippy -- -D warnings"
+#   DIFF_TEST_CMD            (optional)      — Gate 3: differential / golden parity command
+#   GUARD_MUTATION_CATALOG   (optional)      — Gate 3: path to guards.toml for guard mutation testing
+#   ABBA_CMD_A / ABBA_CMD_B  (optional)      — Gate 4: interleaved ABBA perf gate
+#   HYGIENE_ROOT             (default: .)    — Gate 5: hygiene + CI SHA-pinning + immutable core check
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LEAN_SPEC_DIR="${LEAN_SPEC_DIR:-spec}"
+ALLOW_SKIP_GATE1="${ALLOW_SKIP_GATE1:-0}"
+LEAN_ENV_AXIOM_AUDIT="${LEAN_ENV_AXIOM_AUDIT:-1}"
 HYGIENE_ROOT="${HYGIENE_ROOT:-.}"
 
-echo "=== [Gate 1] Formal Verification (Lean 4) ==="
+echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
 if [ -d "$LEAN_SPEC_DIR" ]; then
-  python3 "$SCRIPT_DIR/check_lean_axioms.py" "$LEAN_SPEC_DIR"
-  if command -v lake >/dev/null 2>&1 && [ -f "$LEAN_SPEC_DIR/lakefile.lean" -o -f "$LEAN_SPEC_DIR/lakefile.toml" ]; then
+  if command -v lake >/dev/null 2>&1 && { [ -f "$LEAN_SPEC_DIR/lakefile.lean" ] || [ -f "$LEAN_SPEC_DIR/lakefile.toml" ]; }; then
     (cd "$LEAN_SPEC_DIR" && lake build)
+    if [ "$LEAN_ENV_AXIOM_AUDIT" = "1" ]; then
+      python3 "$SCRIPT_DIR/check_lean_axioms.py" "$LEAN_SPEC_DIR" --env-check
+    else
+      python3 "$SCRIPT_DIR/check_lean_axioms.py" "$LEAN_SPEC_DIR"
+    fi
+    if [ -n "${LEAN_INDEPENDENT_CHECKER:-}" ]; then
+      python3 "$SCRIPT_DIR/check_lean_independent.py" "$LEAN_SPEC_DIR" --checker "$LEAN_INDEPENDENT_CHECKER"
+    fi
+  elif [ "$ALLOW_SKIP_GATE1" = "1" ]; then
+    echo "WARN: lake or lakefile missing; running lexical axiom audit only (ALLOW_SKIP_GATE1=1)."
+    python3 "$SCRIPT_DIR/check_lean_axioms.py" "$LEAN_SPEC_DIR"
   else
-    echo "INFO: lake not invoked (no lakefile or lake binary not on PATH); static axiom audit passed."
+    echo "FAIL: Gate 1 is fail-closed — lake binary or lakefile missing under '$LEAN_SPEC_DIR'. Set ALLOW_SKIP_GATE1=1 to opt out explicitly." >&2
+    exit 1
   fi
+  if [ -n "${THEOREM_LOCKS_FILE:-}" ]; then
+    python3 "$SCRIPT_DIR/check_theorem_locks.py" "$LEAN_SPEC_DIR" --locks "$THEOREM_LOCKS_FILE"
+  fi
+elif [ "$ALLOW_SKIP_GATE1" = "1" ]; then
+  echo "INFO: No $LEAN_SPEC_DIR directory found; skipping Gate 1 (ALLOW_SKIP_GATE1=1)."
 else
-  echo "INFO: No $LEAN_SPEC_DIR directory found; skipping Gate 1."
+  echo "FAIL: Gate 1 is fail-closed — '$LEAN_SPEC_DIR' not found. Set ALLOW_SKIP_GATE1=1 to opt out explicitly." >&2
+  exit 1
 fi
 
 echo "=== [Gate 2] Static Analysis & Immutable Core ==="
@@ -34,11 +58,14 @@ if [ -n "${STATIC_CMD:-}" ]; then
   eval "$STATIC_CMD"
 fi
 
-echo "=== [Gate 3] Differential & Golden Tests ==="
+echo "=== [Gate 3] Differential, Golden & Guard-Mutation Tests ==="
 if [ -n "${DIFF_TEST_CMD:-}" ]; then
   eval "$DIFF_TEST_CMD"
 else
   echo "INFO: DIFF_TEST_CMD unset; configure your differential/golden test command."
+fi
+if [ -n "${GUARD_MUTATION_CATALOG:-}" ]; then
+  python3 "$SCRIPT_DIR/guard_mutation_test.py" --catalog "$GUARD_MUTATION_CATALOG"
 fi
 
 echo "=== [Gate 4] Statistical Performance (ABBA) ==="
@@ -48,7 +75,7 @@ else
   echo "INFO: ABBA_CMD_A/B unset; skipping runtime ABBA gate."
 fi
 
-echo "=== [Gate 5] Repository Hygiene ==="
+echo "=== [Gate 5] Repository Hygiene & CI SHA Pinning ==="
 python3 "$SCRIPT_DIR/check_hygiene.py" "$HYGIENE_ROOT"
 
 echo "ALL CONFIGURED GATES PASSED."

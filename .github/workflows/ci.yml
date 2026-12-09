@@ -9,14 +9,16 @@ jobs:
   gates:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Validate plugin.json
         run: python3 -c "import json; d = json.load(open('plugin.json')); assert d['name'] == 'lean-verified-factory'"
-      - name: Run 5-Gate Self-Verification & Unit Tests
+      - name: Run 5-Gate Self-Verification, Unit Tests & Guard Mutations
         env:
+          ALLOW_SKIP_GATE1: "1"
           DIFF_TEST_CMD: python3 -m unittest discover -s tests -v
+          GUARD_MUTATION_CATALOG: templates/guards.toml
           HYGIENE_ROOT: .
         run: ./scripts/check_all_gates.sh

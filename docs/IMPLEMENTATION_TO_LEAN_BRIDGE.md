@@ -1,0 +1,37 @@
+# Implementation-to-Lean 4 Refinement Bridge Guide
+
+Real-world formal verification failures in production codebases (`LeanSonic`, `LeanRein`) overwhelmingly stem from **specification-implementation drift** rather than broken proofs. This guide summarizes the 6 recurring drift patterns and how to close them mechanically.
+
+---
+
+## 1. The 6 Recurring Drift Patterns (P1–P6)
+
+| Pattern | Failure Mode | Deterministic Countermeasure |
+| :--- | :--- | :--- |
+| **P1. Type / Semantics Mismatch** | Closed Lean `enum` vs runtime `String`, unbounded `Nat` vs fixed-width saturating `usize`/`u64`, left-fold vs right-fold | Lower types mechanically from implementation; explicitly model unknown values, saturation/overflow, and fold order |
+| **P2. Disconnected Proof Target** | Proof checks a shadow constant instead of the catalog/runtime value, or `@[implemented_by]` splits runtime codegen from kernel definition | Ban `@[implemented_by]` / `@[extern]` in Gate 1; bind generated tables/constants via kernel `by decide` checks |
+| **P3. Weak Predicate Passing Illegal Inputs** | Missing upper bounds (e.g., `threads <= 1024`), zero-byte footprint admitted, or empty `HEAD..HEAD` git diff | Add negative/counterexample theorems AND run **Guard Mutation Tests** (`scripts/guard_mutation_test.py`) |
+| **P4. Silent Trust-Base Expansion** | Partial axiom audit misses `bv_decide` / `Lean.ofReduceBool` / `Lean.trustCompiler`; single-kernel trust | Run whole-environment `collectAxioms` (`check_lean_axioms.py --env-check`) allowing ONLY `propext`, `Quot.sound`, `Classical.choice` + optional `leanchecker` / `con-ron` (`check_lean_independent.py`) |
+| **P5. Claim / Doc Drift** | README theorem counts or coverage claims diverge from actual compiled spec | Generate counts and claims exclusively from `receipt.v1.json` + lock signatures with `theorem_locks.json` |
+| **P6. Incomplete Fixes / Bypass Paths** | A secondary API/SQLite path bypasses the checked guard | Pair every fix with a guard mutation test and explicit `assumed` / `unproven` accounting in `receipt.v1.json` |
+
+---
+
+## 2. Mechanical Lowering Bridges (Clean-Room, Permissive Licenses)
+
+Instead of hand-translating critical runtime logic into Lean 4 (which invites P1/P2 drift), lower the implementation directly to Lean 4 and prove **refinement** against your high-level specification:
+
+### Rust -> Lean 4
+- **`google/anneal`** (Apache-2.0) / **`Aeneas`** (Apache-2.0):
+  - Extracts pure Rust functions (including fixed-width `u32`/`u64`/`usize` arithmetic, saturating operations, and `const fn` layout calculators) into a functional Lean 4 model.
+  - Prove a refinement theorem `impl_fn x = spec_fn x` (or bounded equivalence under overflow/saturation) so changes to the Rust code break `lake build` immediately.
+  - Start with pure, high-leverage functions first (e.g., VRAM/KV footprint calculators, tile-bounds checks, policy evaluators) before expanding.
+
+### Go -> Lean 4
+- **`kitproj/go2lean`** (MIT):
+  - Translates deterministic Go decision/scoring functions (e.g., risk scorers, taint classifiers, budget ledgers) into Lean 4, preserving string/unknown-value handling and fail-closed branches.
+  - Pair with `by decide` exhaustive checks over finite domains and guard-mutation tests over the Go entry points.
+
+### Kernel-Checked Code Generation
+- Whenever Lean 4 generates C/CUDA/Rust/Go headers or lookup tables, **never trust runtime-only `@[implemented_by]` codegen** without kernel verification.
+- Emit a companion Lean check module whose generated values are verified by the Lean kernel (`by decide` / `rfl`) against the proved specification, and verify all statements with `scripts/check_theorem_locks.py`.

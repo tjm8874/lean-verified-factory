@@ -1,0 +1,12 @@
+{
+  "schema_version": "theorem_locks.v1",
+  "description": "Locks exact normalized Lean 4 theorem signatures so proofs cannot silently weaken statements.",
+  "locks": [
+    {
+      "theorem": "example_bounds_preserved",
+      "file": "Spec/Bounds.lean",
+      "signature": "(n : Nat) (h : n <= 1024) : n * 4 <= 4096",
+      "statement_sha256": "replace-via-check_theorem_locks.py--generate"
+    }
+  ]
+}

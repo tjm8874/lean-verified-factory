@@ -1,0 +1,38 @@
+{
+  "schema_version": "receipt.v1",
+  "generated_utc": "2026-12-09T00:00:00Z",
+  "git_sha": "0000000000000000000000000000000000000000",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "checkers": {
+    "primary_kernel": "lake build",
+    "env_axiom_audit": {
+      "status": "PASS",
+      "allowed_axioms": ["propext", "Quot.sound", "Classical.choice"],
+      "unapproved_violations": 0
+    },
+    "independent_checker": {
+      "tool": "leanchecker",
+      "status": "PASS"
+    },
+    "theorem_locks": {
+      "status": "PASS",
+      "locks_checked": 0
+    }
+  },
+  "accounting": {
+    "proven": [],
+    "assumed": [
+      {
+        "id": "hardware_isa_semantics",
+        "scope": "GPU/CPU instruction semantics below the formal model boundary",
+        "mitigation": "Differential parity + compute-sanitizer memcheck (Gate 3)"
+      }
+    ],
+    "unproven": []
+  },
+  "summary": {
+    "proven_count": 0,
+    "assumed_count": 1,
+    "unproven_count": 0
+  }
+}

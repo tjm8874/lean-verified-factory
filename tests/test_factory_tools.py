@@ -15,8 +15,10 @@ import batch_io  # noqa: E402
 import check_hygiene  # noqa: E402
 import check_immutable_core  # noqa: E402
 import check_lean_axioms  # noqa: E402
+import check_theorem_locks  # noqa: E402
 import cuda_next  # noqa: E402
 import eval_agent_efficiency  # noqa: E402
+import guard_mutation_test  # noqa: E402
 
 
 class TestFactoryTools(unittest.TestCase):
@@ -520,6 +522,92 @@ class TestFactoryTools(unittest.TestCase):
             led2 = json.loads(ledger_p.read_text(encoding="utf-8"))
             attn_after = next(x for x in led2["items"] if x["id"] == attn_it["id"])
             self.assertEqual(attn_after["status"], "REJECTED_KLD_EXCEEDED")
+
+    def test_lean_axiom_audit_blocks_all_poc_bypasses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Axioms.lean").write_text("axiom approved_root : True\n", encoding="utf-8")
+            sub = root / "sub"
+            sub.mkdir()
+            (sub / "Axioms.lean").write_text("axiom bad3 : False\n", encoding="utf-8")
+            (root / "Sneaky.lean").write_text(
+                "protected axiom bad1 : False\n"
+                "@[simp] axiom bad2 : 1 = 2\n"
+                "theorem t1 : True := by bv_decide\n"
+                "@[implemented_by foo] def bar : Nat := 0\n"
+                "@[extern \"c_baz\"] opaque baz : Nat\n",
+                encoding="utf-8",
+            )
+            res = check_lean_axioms.audit_lean_dir(root, {"Axioms.lean"})
+            self.assertEqual(res["status"], "FAIL")
+            rules = [f["rule"] for f in res["findings"]]
+            self.assertEqual(rules.count("unapproved_axiom"), 3)  # bad1, bad2, sub/Axioms.lean bad3
+            self.assertIn("bv_decide", rules)
+            self.assertIn("implemented_by", rules)
+            self.assertIn("extern_attr", rules)
+
+    def test_gate1_is_fail_closed_by_default(self) -> None:
+        import os
+        import subprocess
+
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env.pop("ALLOW_SKIP_GATE1", None)
+            env["LEAN_SPEC_DIR"] = str(Path(td) / "nonexistent_spec")
+            proc = subprocess.run(
+                ["bash", str(repo_root / "scripts" / "check_all_gates.sh")],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("fail-closed", proc.stderr.lower())
+
+    def test_theorem_locks_detects_weakened_statement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            f = root / "Bounds.lean"
+            f.write_text("theorem bound_ok (n : Nat) (h : n <= 1024) : n * 4 <= 4096 := by omega\n", encoding="utf-8")
+            sigs = check_theorem_locks.extract_theorem_signatures(root)
+            self.assertIn("bound_ok", sigs)
+            locks = {"locks": [{"theorem": "bound_ok", "statement_sha256": sigs["bound_ok"]["sha256"]}]}
+            self.assertEqual(check_theorem_locks.verify_locks(root, locks)["status"], "PASS")
+            # Silently weaken statement -> MUST FAIL
+            f.write_text("theorem bound_ok (n : Nat) : True := trivial\n", encoding="utf-8")
+            res = check_theorem_locks.verify_locks(root, locks)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertEqual(res["findings"][0]["rule"], "signature_drift")
+
+    def test_guard_mutation_runner_kills_and_restores(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "guard.py"
+            orig = "def ok(x):\n    return x <= 1024\n"
+            src.write_text(orig, encoding="utf-8")
+            cat = root / "guards.toml"
+            cat.write_text(
+                '[[guard]]\nid = "max_threads"\nfile = "guard.py"\n'
+                'target = "return x <= 1024"\nreplacement = "return True"\n'
+                'test_cmd = "python3 -c \'import guard; assert not guard.ok(2048)\'"\n',
+                encoding="utf-8",
+            )
+            res = guard_mutation_test.run_guard_mutations(cat, root)
+            self.assertEqual(res["status"], "PASS")
+            self.assertEqual(res["killed"], 1)
+            self.assertEqual(src.read_text(encoding="utf-8"), orig)
+
+    def test_hygiene_blocks_unpinned_github_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            wf = Path(td) / ".github" / "workflows" / "ci.yml"
+            wf.parent.mkdir(parents=True)
+            wf.write_text("steps:\n  - uses: actions/checkout@v4\n", encoding="utf-8")
+            findings = check_hygiene.scan_path(Path(td), 512, [])
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0]["rule"], "unpinned_github_action")
+            wf.write_text("steps:\n  - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n", encoding="utf-8")
+            self.assertEqual(check_hygiene.scan_path(Path(td), 512, []), [])
 
 
 if __name__ == "__main__":
