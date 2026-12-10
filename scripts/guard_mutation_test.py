@@ -5,9 +5,11 @@ Reads a TOML catalog (`guards.toml`) describing critical safety/verification
 guards and single-point mutations that intentionally break each guard.
 For each entry:
   1. Verifies the target file exists and contains `target` exactly once.
-  2. Temporarily mutates `target` -> `replacement` (always restored in `finally`).
-  3. Runs `test_cmd`; the mutation is KILLED (PASS) iff `test_cmd` exits non-zero.
-  4. If `test_cmd` still passes (SURVIVED), the guard is dead/untested -> FAIL!
+  2. Runs the test on the original file and requires a passing baseline.
+  3. Temporarily mutates `target` -> `replacement` (always restored in `finally`).
+  4. Requires a nonzero test exit and, when configured, expected_failure_line
+     as a complete output line from the failed test.
+  5. If `test_cmd` still passes (SURVIVED), the guard is dead/untested -> FAIL!
 """
 from __future__ import annotations
 
@@ -18,6 +20,13 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+
+def _run_probe(command: str, root: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command, shell=True, cwd=root, env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120,
+    )
 
 
 def run_guard_mutations(catalog_path: Path, repo_root: Path) -> dict:
@@ -54,30 +63,44 @@ def run_guard_mutations(catalog_path: Path, repo_root: Path) -> dict:
         mutated = orig_text.replace(target, replacement, 1)
         child_env = dict(os.environ)
         child_env.pop("GUARD_MUTATION_CATALOG", None)
+        expected = entry.get("expected_failure_line")
+        if expected is not None and (
+            not isinstance(expected, str) or not expected.strip() or expected.splitlines() != [expected]
+        ):
+            survived += 1
+            results.append({"id": gid, "status": "INVALID_EXPECTATION", "detail": "Expected one nonempty output line"})
+            continue
         try:
-            fp.write_bytes(mutated.encode("utf-8"))
-            try:
-                proc = subprocess.run(
-                    test_cmd,
-                    shell=True,
-                    cwd=str(repo_root),
-                    env=child_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-            except subprocess.TimeoutExpired as exc:
+            baseline = _run_probe(test_cmd, repo_root, child_env)
+            if baseline.returncode:
                 survived += 1
-                results.append({"id": gid, "status": "TIMEOUT", "detail": f"Timed out after {exc.timeout}s"})
+                results.append({"id": gid, "status": "BASELINE_FAILED", "returncode": baseline.returncode,
+                                "detail": baseline.stdout[-500:]})
                 continue
-            if proc.returncode != 0:
-                killed += 1
-                results.append({"id": gid, "status": "KILLED", "returncode": proc.returncode})
-            else:
+            if expected is not None and expected in baseline.stdout.splitlines():
                 survived += 1
-                results.append({"id": gid, "status": "SURVIVED", "detail": "Test command still passed after breaking guard!"})
-        finally:
-            fp.write_bytes(orig_bytes)
+                results.append({"id": gid, "status": "INVALID_EXPECTATION",
+                                "detail": "Expected failure line already present on the passing baseline"})
+                continue
+            try:
+                fp.write_bytes(mutated.encode("utf-8"))
+                proc = _run_probe(test_cmd, repo_root, child_env)
+            finally:
+                fp.write_bytes(orig_bytes)
+        except subprocess.TimeoutExpired as exc:
+            survived += 1
+            results.append({"id": gid, "status": "TIMEOUT", "detail": f"Timed out after {exc.timeout}s"})
+            continue
+        if proc.returncode == 0:
+            survived += 1
+            results.append({"id": gid, "status": "SURVIVED", "detail": "Test passed with the mutation"})
+        elif expected is not None and expected not in proc.stdout.splitlines():
+            survived += 1
+            results.append({"id": gid, "status": "UNEXPECTED_FAILURE", "returncode": proc.returncode,
+                            "detail": proc.stdout[-500:]})
+        else:
+            killed += 1
+            results.append({"id": gid, "status": "KILLED", "returncode": proc.returncode})
 
     return {
         "status": "PASS" if survived == 0 else "FAIL",

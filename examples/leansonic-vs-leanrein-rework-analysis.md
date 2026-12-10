@@ -1,48 +1,36 @@
-# Empirical Analysis: Why Rework & Regressions Stay Low in LeanSonic vs. High in LeanRein (v1.0–v1.7)
+# What made fixes converge in LeanSonic and recur in LeanRein?
 
-Both **[`tjm8874/LeanSonic`](https://github.com/tjm8874/LeanSonic)** (Blackwell Rust/CUDA inference engine) and **[`tjm8874/LeanRein`](https://github.com/tjm8874/LeanRein)** (Go/SQLite multi-agent governance & budget control plane) were built with Lean 4 formal verification and the 5-Machine-Gate workflow.
+A single source of truth (SSOT) helped when the production decision consumed it and a test could distinguish the right answer from a plausible wrong answer. In LeanSonic a three-block input could settle a disagreement about hash order. In LeanRein a passing cancellation test could still leave another kind of reservation incorrectly refunded. The difference matters when choosing what to generate and what to exercise at runtime.
 
-Yet their rework and regression profiles diverged sharply until `LeanRein v1.8.0`:
-- **`LeanSonic`**: High first-pass merge durability; issues are predominantly forward-looking performance/capability additions (`79%` autonomous scouting) with rare follow-up regressions.
-- **`LeanRein` (`v1.0`–`v1.7`)**: Repeated multi-release rework chains (e.g., FSM/status bugs `#36 → #63 → #70 → #82 → #85 → #97 → #100 → #116`, `target_kind` omissions `#59 → #78 → #95 → #110 → #118`, taint-washing `#60 → #79 → #112`, cliff-constant drift `#72 → #117 → #123`, and incomplete-fix regressions `#97 → #111 → #124`, `#110 → #122`, `#107 → #121/#125`).
+## What the issue histories show
 
-This document distills the **6 structural root causes** behind that gap and maps each one to a deterministic countermeasure in `lean-verified-factory`.
+We screened the 100 most recently created issues in each repository through LeanSonic #669 and LeanRein #126 (December 9, 2026, Pacific time). The tables trace selected cases using issue bodies, linked fixes and release evidence. A follow-up counts as rework here when it identifies an earlier fix and describes the same invariant still failing or an adjacent behavior broken by that fix. A planned feature phase or a new optimization target alone does not qualify.
 
----
+| LeanSonic case | Evidence that bounded the fix |
+| --- | --- |
+| Prefix-cache block order | Lean's fold and the Rust path gave opposite orders. With seed 0 and mixing function `10*h+b`, the input `[1,2,3]` distinguishes 123 from 321. The fix added an append theorem and checked intermediate hashes in Rust. [Issue #537](https://github.com/tjm8874/LeanSonic/issues/537) · [PR #557](https://github.com/tjm8874/LeanSonic/pull/557) |
+| Generated kernel catalog | Regeneration was byte-clean even though 24 of 35 file/name pairs failed the audit's declaration lookup. The fix resolved names, declaration kinds and owning modules in the Lean environment. A deliberately renamed reference then failed the build. [Issue #538](https://github.com/tjm8874/LeanSonic/issues/538) · [PR #555](https://github.com/tjm8874/LeanSonic/pull/555) |
+| FP8 dispatch after an optimization | A new runtime path missed the hardware and exact-parity guards. A follow-up centralized the decision and tested the unsupported combinations. This is rework in the numerical engine itself. [Issue #645](https://github.com/tjm8874/LeanSonic/issues/645) · [PR #646](https://github.com/tjm8874/LeanSonic/pull/646) |
 
-## 1. Side-by-Side Root Cause Matrix
+| LeanRein invariant | Where the earlier evidence stopped |
+| --- | --- |
+| Account for in-flight work across cancellation | The original budget issue required uncertain usage to remain reconcilable. Follow-ups found incorrect refunds, chain accounting errors and finally the non-chain case. These are successive observations of one invariant across several releases. [#36](https://github.com/tjm8874/LeanRein/issues/36) → [#63](https://github.com/tjm8874/LeanRein/issues/63) → [#82](https://github.com/tjm8874/LeanRein/issues/82) → [#97](https://github.com/tjm8874/LeanRein/issues/97) → [#111](https://github.com/tjm8874/LeanRein/issues/111) → [#124](https://github.com/tjm8874/LeanRein/issues/124) |
+| The generated stall threshold controls the live loop | The wiring gate reported all 16 constants used. Moving the halt threshold from 9 to 50 still stopped the run at step 9. Checking the call site or the policy helper alone missed the decision actually made by the loop. [#103](https://github.com/tjm8874/LeanRein/issues/103) · [#117](https://github.com/tjm8874/LeanRein/issues/117) · [#123](https://github.com/tjm8874/LeanRein/issues/123) |
+| The regression test distinguishes the affected versions | A pre-fix build failure had been credited as reproduction. Once the baseline compiled, four issue tests also passed there. Each issue needs an identifiable assertion at its affected boundary. [#114](https://github.com/tjm8874/LeanRein/issues/114) · [#125](https://github.com/tjm8874/LeanRein/issues/125) |
 
-| Dimension | LeanSonic (Low Rework / Regression) | LeanRein v1.0–v1.7 (High Rework / Regression) | Deterministic Countermeasure in This Factory |
-| :--- | :--- | :--- | :--- |
-| **1. Direction of Truth** | **Generative (`Lean → Code`)**: `lake exe leansonic-gen` emits 9 Rust/CUDA/Lean/Doc artifacts one-way (`git diff --exit-code`). | **Post-hoc / Duplicated (`Code ↔ Lean`)**: State strings, enums, and cliff constants hand-copied across Go, SQL `CHECK`, Lean lists, and `//lean:ensures` comments. | **Single-Location Lean 4 SSOT IR** (`scripts/check_ssot_codegen.py`, `templates/ssot_codegen.toml`, `docs/IMPLEMENTATION_TO_LEAN_BRIDGE.md` §3). |
-| **2. Oracle Strength** | **Universal `0-ULP` mathematical oracle**: `tokens → logits` (`Solo == DFlash2 == C=64 == Spilled`). Any bug anywhere breaks bit-exact parity. | **Stateful multi-layer control plane**: HTTP × Go goroutines × SQLite × external I/O has no single scalar oracle; secondary SQL `UPDATE` paths silently bypass handler guards. | **DB-boundary enforcement** (Lean-generated `BEFORE INSERT/UPDATE` SQL triggers) + **3-way exhaustive matrix diff** (`Lean == Runtime == DB`). |
-| **3. Wiring Verification** | Generated Rust/CUDA constants are compiled directly into kernels (`clippy -D warnings`, `EmitKernel.lean`). | **Presence-only wiring check**: Gate 2F only checked whether `policy.X` appeared *somewhere* (even in comments), missing hardcoded duplicates (`7500`, `52/50`) and dead wiring (`StallHaltSteps`, `#117/#123`). | **Forbid handwritten duplicates** (`[[forbid_handwritten]]`) + **behavioral guard mutation** (`scripts/guard_mutation_test.py`: mutating a constant must flip a live test). |
-| **4. Regression Test Validity** | Real hardware `ABBA` + `0-ULP` + `compute-sanitizer` on every PR. | **Tautological / compile-fail-masked Red→Green**: Pre-fix build errors were counted as "Red (reproduced)" (`#114/#125`), letting non-reproducing tests pass and hide incomplete fixes. | **Real Red→Green Issue Gate**: Pre-fix commit MUST compile and execute the regression test and fail on an **assertion** (never a build error), then pass post-fix. |
-| **5. Side-Effect Blast Radius** | Explicit cross-model non-interference proofs (`ChangeImpactAndNonInterference.lean`) + periodic 3-way `Surprise QA`. | **Point-fix tunnel vision**: Fixing one bug broke adjacent async/cancel paths (`#110 → #122` mid-dispatch cancel overwrote sent effect; `#111 → #124` non-chain cancel refunded reservation). | **Lifecycle & Cancellation Matrix**: Test every external-effect / stateful path under mid-flight `cancel`, `retry`, `SIGTERM`/restart, and golden-DB migration. |
-| **6. Trust-Boundary Grounding** | Hardware/OS boundaries isolated (`O_DIRECT` alignment, `SM120` carveout) and explicitly listed under `assumed`. | **Self-asserted client inputs**: Client-supplied `device_kind` at pairing bypassed hardware biometric assurance (`#121`). | Bind formal security tiers to **unforgeable cryptographic/OS evidence** (attestation/AAGUID); record unverified boundaries in `receipt.v1.json` (`assumed`). |
+**Closure time and durable convergence measure different things.** The six LeanSonic audit issues #536–541 all closed 16.5–17.8 hours after creation. The six LeanRein budget-chain issues above each closed within ten hours, yet five follow-ups were needed. These are creation-to-closure intervals from GitHub timestamps, rounded outwards. They describe selected series with different workloads and observation windows. Scouting share, release count and time-to-close do not establish a repository-wide rework rate or the causal effect of the architecture. [LeanSonic audit series](https://github.com/tjm8874/LeanSonic/issues?q=is%3Aissue+%22Astra+Lean%22) · [LeanRein final follow-up](https://github.com/tjm8874/LeanRein/issues/124)
 
----
+## What LeanRein v1.8.0 changed
 
-## 2. Key Takeaway: Why "Generate From Lean" Beats "Verify Against Lean"
+The tagged IR defines the run, approval and external-effect state machines, along with enum domains. It emits Go decisions and SQLite trigger DDL. The issue #116 regression test opens a real store, attempts two forbidden run updates and checks that an allowed update succeeds. The maintainers reported 98 transition comparisons and pre-/post-fix verification on closure. These are concrete changes in enforcement. Their effect on recurrence needs observation across subsequent releases. [Tagged IR](https://github.com/tjm8874/LeanRein/blob/v1.8.0/spec/LeanRein/SSOTIr.lean) · [Tagged regression test](https://github.com/tjm8874/LeanRein/blob/v1.8.0/internal/api/issue_regression_v180_test.go) · [#116](https://github.com/tjm8874/LeanRein/issues/116) · [#118](https://github.com/tjm8874/LeanRein/issues/118)
 
-When Lean 4 is used **after the fact** to describe handwritten Go/Rust/SQL code:
-1. Every domain change requires synchronized edits in **3–5 locations** (Lean types, Lean string lists, runtime switch/if logic, SQL `CHECK`/triggers, docs/tests).
-2. Agents reliably update 2 or 3 of those locations and miss 1 — creating **structural drift** that passes narrow unit tests and reappears 1–2 releases later as a regression.
-3. Fixing the regression with another point patch without unifying the source of truth often introduces a **second-order side effect** on an adjacent state transition.
+## How to apply this in the factory
 
-When **exactly one Lean 4 IR module is the generator** (`LeanSonic` from v0.x; `LeanRein` from `v1.8.0` / `#116`):
-1. A state, enum value, or threshold exists in **one file**.
-2. `lake exe <gen>` regenerates typed Lean definitions, runtime constants/guards, SQL enforcement triggers, and JSON oracle tables deterministically.
-3. Gate 1 (`lake build` + `by decide` + `leanchecker`), Gate 2 (`check_ssot_codegen.py`: zero regen diff + zero handwritten duplicates), and Gate 3 (3-way `Lean == Runtime == DB` matrix diff + guard mutation) make partial updates **unrepresentable in CI**.
+| At the point of change | Evidence to collect |
+| --- | --- |
+| A state, enum or threshold changes | Edit its authoritative Lean IR definition. Regenerate the consumers and check drift. For finite transitions, enumerate every source/destination pair, including forbidden edges. Obtain the runtime result from the production entry point and the storage result from an actual write against the shipped schema. |
+| A policy may be wired incorrectly | Start with a passing probe. Change one threshold or transition and require the named assertion to fail at the observable boundary. For the stall case, measure the step at which the run stops. Configure the catalog's `expected_failure_line` with the exact diagnostic emitted by that assertion. [Mutation catalog](../templates/guards.toml) |
+| A fix changes external effects | Exercise cancellation before dispatch, in flight and after settlement, with and without a chain. Inspect the persisted reservation, effect status and final charge after retry/restart. Include an old populated database when migration changes that state. A locally valid transition can still leave two ledgers inconsistent. [#122](https://github.com/tjm8874/LeanRein/issues/122) · [#124](https://github.com/tjm8874/LeanRein/issues/124) |
+| A fix depends on a historical failure or an external assumption | Run the named test against the buildable affected revision and the fix. Record both SHAs and the observed assertion. Track platform or hardware assumptions separately, including hardware identity evidence for assurance tiers. [#121](https://github.com/tjm8874/LeanRein/issues/121) · [#125](https://github.com/tjm8874/LeanRein/issues/125) |
 
----
-
-## 3. Practical Adoption Checklist for Stateful / Control-Plane Projects
-
-If your repository is a stateful server, CLI, or database-backed control plane (closer to `LeanRein` than to a pure numerical kernel like `LeanSonic`), adopt these 5 rules **before** scaling autonomous loops:
-
-1. **Start with `SSOTIr.lean` on Day 1**: Put FSM transitions, closed enums, and numeric cliffs in one Lean IR module and emit runtime + SQL + JSON one-way (`templates/ssot_codegen.toml`).
-2. **Push Invariants Down to the Storage Boundary**: Never rely solely on HTTP handler `if` checks; generate SQL `BEFORE INSERT` / `BEFORE UPDATE` triggers from the Lean IR so raw SQL and secondary code paths cannot violate terminal/frozen states.
-3. **Ban Presence-Only Wiring Checks**: Pair `[[forbid_handwritten]]` duplicate-literal checks with `guard_mutation_test.py` so every generated constant and policy function is proven to control live execution.
-4. **Enforce Real Red→Green Issue Contracts**: A bug-fix regression test is invalid unless it compiles and fails by **assertion** on the parent/pre-fix commit and passes on the fix commit.
-5. **Test the Lifecycle Matrix, Not Just the Happy Path**: Every stateful/async operation must be exercised across `{normal, mid-flight cancel, retry/timeout, process restart, golden-DB migration}`.
+For a before/after comparison, use the first closing release of each invariant as the unit. Give each cohort the same follow-up window (for example, three subsequent releases). Record the fraction with at least one linked recurrence, the number of corrective releases per invariant and the fraction still awaiting the full window. Keep new features and follow-ups on the same invariant distinguishable. This lets a future audit estimate whether the SSOT investment reduced rework.

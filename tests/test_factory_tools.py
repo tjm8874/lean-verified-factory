@@ -559,12 +559,13 @@ class TestFactoryTools(unittest.TestCase):
             env["LEAN_SPEC_DIR"] = str(Path(td) / "nonexistent_spec")
             proc = subprocess.run(
                 ["bash", str(repo_root / "scripts" / "check_all_gates.sh")],
-                cwd=str(repo_root),
+                cwd=td,
                 env=env,
                 capture_output=True,
                 text=True,
             )
-            self.assertNotEqual(proc.returncode, 0)
+            if proc.returncode == 0:
+                self.fail("Gate 1 accepted a missing spec")
             self.assertIn("fail-closed", proc.stderr.lower())
 
     def test_theorem_locks_detects_weakened_statement(self) -> None:
@@ -599,6 +600,34 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(res["status"], "PASS")
             self.assertEqual(res["killed"], 1)
             self.assertEqual(src.read_text(encoding="utf-8"), orig)
+
+    def test_guard_mutation_requires_a_working_baseline_and_expected_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            policy = root / "threshold.txt"
+            policy.write_text("9")
+            (root / "probe.py").write_text(
+                "from pathlib import Path\n"
+                "limit = int(Path('threshold.txt').read_text())\n"
+                "assert limit == 9, 'halt step changed'\n"
+            )
+            catalog = root / "guards.toml"
+            for command, replacement, expected in [
+                ("python3 probe.py", "50", "KILLED"),
+                ("python3 probe.py", "invalid", "UNEXPECTED_FAILURE"),
+                ("python3 missing_probe.py", "50", "BASELINE_FAILED"),
+                ("python3 -c 'pass'", "50", "SURVIVED"),
+            ]:
+                with self.subTest(command=command, replacement=replacement):
+                    catalog.write_text(
+                        '[[guard]]\nid = "halt_step"\nfile = "threshold.txt"\ntarget = "9"\n'
+                        f'replacement = "{replacement}"\ntest_cmd = "{command}"\n'
+                        'expected_failure_line = "AssertionError: halt step changed"\n'
+                    )
+                    result = guard_mutation_test.run_guard_mutations(catalog, root)
+                    self.assertEqual(result["results"][0]["status"], expected)
+                    self.assertEqual(result["status"] == "PASS", expected == "KILLED")
+                    self.assertEqual(policy.read_text(), "9")
 
     def test_hygiene_blocks_unpinned_github_actions(self) -> None:
         with tempfile.TemporaryDirectory() as td:

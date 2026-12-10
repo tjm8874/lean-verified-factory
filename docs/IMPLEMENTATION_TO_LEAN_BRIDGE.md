@@ -80,9 +80,9 @@ Distilled from `LeanRein#116` / `v1.8.0`: **never duplicate state machines, clos
 
 ## 4. Preventing Rework & Regressions in Stateful Control Planes
 
-Pure numerical engines (`LeanSonic`) benefit from a universal bit-exact `0-ULP` oracle (`tokens -> logits`). Stateful control planes (`LeanRein`: HTTP × concurrency × SQLite × external I/O) lack a single scalar oracle and suffer multi-release rework chains unless four additional controls are enforced (see full empirical breakdown in [examples/leansonic-vs-leanrein-rework-analysis.md](../examples/leansonic-vs-leanrein-rework-analysis.md)):
+LeanSonic's numerical paths can often compare exact outputs for a given workload. A stateful control plane needs observations across the HTTP handler, runtime loop, persisted state and external effect. LeanRein's cancellation and stall-threshold issues show which observations were missing. [Issue comparison and release evidence](../examples/leansonic-vs-leanrein-rework-analysis.md)
 
 1. **Generate From Lean, Don't Describe After the Fact**: Duplicating states/enums/cliffs across Go, SQL `CHECK`, and Lean invites recurring drift; generate all targets one-way from one Lean IR module (`scripts/check_ssot_codegen.py`).
-2. **Behavioral Wiring > Presence-Only Checks**: Never treat "symbol appears in file" as proof of wiring; combine `[[forbid_handwritten]]` duplicate scanning with `scripts/guard_mutation_test.py` so mutating a generated constant/guard must flip a live runtime test.
+2. **Behavioral Wiring > Presence-Only Checks**: Never treat "symbol appears in file" as proof of wiring; combine `[[forbid_handwritten]]` duplicate scanning with `scripts/guard_mutation_test.py` and set `expected_failure_line` to the exact assertion diagnostic from a live runtime probe. The runner requires a passing baseline. Catalog entries without the diagnostic retain exit-code-only mutation detection.
 3. **Real Red→Green Issue Regression Gate**: A bug-fix regression test MUST compile and execute on the pre-fix commit and fail on an **assertion** (never count a compile/build error as reproduction), then pass on the fix commit.
 4. **Lifecycle & Cancellation Matrix**: Exercise every stateful/external-effect path under `{normal, mid-flight cancel, retry/timeout, process restart, golden-DB migration}` so point fixes do not break adjacent lifecycle transitions.
