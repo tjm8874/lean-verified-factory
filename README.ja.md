@@ -6,7 +6,7 @@
 
 **「エージェントの判断をできる限り決定論的コード（型・静的解析・テスト・Lean 4 形式証明・ABBA 統計ゲート）へ置き換え、人間がほとんど介入せずにコードベースが自律的にルールを守りながら改善し続ける仕組み」** を、任意のプロジェクトへ導入できる汎用 Antigravity プラグイン＋ツールキットとしてまとめたものです。
 
-[English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md)
+[English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein 手戻り・Regression 要因分析](examples/leansonic-vs-leanrein-rework-analysis.md)
 
 ---
 

@@ -6,7 +6,7 @@
 
 A general-purpose Antigravity plugin and deterministic verification toolkit for building **low-human-intervention, formally verified software improvement loops** — inspired by Lauren Tan's ("Poteto") 7-layer deterministic engineering principles and distilled from real-world production metrics in **[LeanSonic](https://github.com/tjm8874/LeanSonic)**.
 
-[日本語 README](README.ja.md) · [LeanSonic Case Study](examples/leansonic-case-study.md)
+[日本語 README](README.ja.md) · [LeanSonic Case Study](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein Rework Analysis](examples/leansonic-vs-leanrein-rework-analysis.md)
 
 ---
 

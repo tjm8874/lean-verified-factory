@@ -75,3 +75,14 @@ Distilled from `LeanRein#116` / `v1.8.0`: **never duplicate state machines, clos
 2. **Enforce at the Database Boundary**: Generate `BEFORE INSERT` / `BEFORE UPDATE OF <col>` SQL triggers directly from the Lean IR into marked `-- BEGIN LEAN-GENERATED SSOT` .. `-- END LEAN-GENERATED SSOT` regions so illegal transitions (e.g., `completed -> running`) `ABORT` even on raw SQL paths.
 3. **Eliminate Handwritten Duplicates**: Delete handwritten transition switches and raw status/enum string literals in runtime code; enforce zero regressions in Gate 2 via `scripts/check_ssot_codegen.py` (`[[forbid_handwritten]]`).
 4. **Closed-Loop Refinement, Not Comment Specs**: Treat comments (`//lean:ensures`) only as extraction metadata, never as the specification source of truth. Prove the lowered runtime function refines the Lean IR directly.
+
+---
+
+## 4. Preventing Rework & Regressions in Stateful Control Planes
+
+Pure numerical engines (`LeanSonic`) benefit from a universal bit-exact `0-ULP` oracle (`tokens -> logits`). Stateful control planes (`LeanRein`: HTTP × concurrency × SQLite × external I/O) lack a single scalar oracle and suffer multi-release rework chains unless four additional controls are enforced (see full empirical breakdown in [examples/leansonic-vs-leanrein-rework-analysis.md](../examples/leansonic-vs-leanrein-rework-analysis.md)):
+
+1. **Generate From Lean, Don't Describe After the Fact**: Duplicating states/enums/cliffs across Go, SQL `CHECK`, and Lean invites recurring drift; generate all targets one-way from one Lean IR module (`scripts/check_ssot_codegen.py`).
+2. **Behavioral Wiring > Presence-Only Checks**: Never treat "symbol appears in file" as proof of wiring; combine `[[forbid_handwritten]]` duplicate scanning with `scripts/guard_mutation_test.py` so mutating a generated constant/guard must flip a live runtime test.
+3. **Real Red→Green Issue Regression Gate**: A bug-fix regression test MUST compile and execute on the pre-fix commit and fail on an **assertion** (never count a compile/build error as reproduction), then pass on the fix commit.
+4. **Lifecycle & Cancellation Matrix**: Exercise every stateful/external-effect path under `{normal, mid-flight cancel, retry/timeout, process restart, golden-DB migration}` so point fixes do not break adjacent lifecycle transitions.
