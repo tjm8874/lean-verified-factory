@@ -10,3 +10,11 @@ target = "ALLOW_SKIP_GATE1=\"${ALLOW_SKIP_GATE1:-0}\""
 replacement = "ALLOW_SKIP_GATE1=\"${ALLOW_SKIP_GATE1:-1}\""
 test_cmd = "python3 tests/test_factory_tools.py TestFactoryTools.test_gate1_is_fail_closed_by_default"
 expected_failure_line = "AssertionError: Gate 1 accepted a missing spec"
+
+[[guard]]
+id = "spec_faithfulness_junk_value_guard"
+file = "scripts/check_lean_spec_faithfulness.py"
+target = "if is_nat_sub and not _has_sub_guard(lhs, rhs, guard_ctx):"
+replacement = "if False and is_nat_sub and not _has_sub_guard(lhs, rhs, guard_ctx):"
+test_cmd = "python3 tests/test_factory_tools.py TestFactoryTools.test_spec_faithfulness_red_team_gaming_blocked"
+expected_failure_line = "AssertionError: Spec faithfulness missed unguarded Nat subtraction"

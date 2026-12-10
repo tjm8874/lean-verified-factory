@@ -15,6 +15,8 @@ import batch_io  # noqa: E402
 import check_hygiene  # noqa: E402
 import check_immutable_core  # noqa: E402
 import check_lean_axioms  # noqa: E402
+import check_lean_independent  # noqa: E402
+import check_lean_spec_faithfulness  # noqa: E402
 import check_ssot_codegen  # noqa: E402
 import check_theorem_locks  # noqa: E402
 import cuda_next  # noqa: E402
@@ -747,6 +749,71 @@ class TestFactoryTools(unittest.TestCase):
             res_reg = check_ssot_codegen.check_ssot_manifest(manifest, root, run_codegen=False)
             self.assertEqual(res_reg["status"], "FAIL")
             self.assertIn("unbalanced_generated_region", {f["rule"] for f in res_reg["findings"]})
+
+    def test_spec_faithfulness_allows_properly_guarded_specs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Good.lean").write_text(
+                "theorem sub_ok (a b : Nat) (h : b <= a) : a - b + b = a := by omega\n"
+                "theorem div_ok (n d : Nat) (hd : 0 < d) : n / d <= n := by omega\n"
+                "theorem div_const_ok (n : Nat) : n / 16 <= n := by omega\n"
+                "theorem tonat_ok (x : Int) (hx : 0 <= x) : Int.toNat x >= 0 := by omega\n"
+                "theorem explicit_optout (a b : Nat) : a - b <= a := by omega -- allow-unguarded: intentional saturating Nat.sub\n",
+                encoding="utf-8",
+            )
+            res = check_lean_spec_faithfulness.lint_lean_dir(root)
+            self.assertEqual(res["status"], "PASS", res)
+            self.assertEqual(res["theorems_scanned"], 5)
+
+    def test_spec_faithfulness_red_team_gaming_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Gaming.lean").write_text(
+                "theorem sneaky_sub (a b : Nat) : a - b <= a := by omega\n"
+                "theorem sneaky_div (n d : Nat) : n / d <= n := by omega\n"
+                "theorem sneaky_tonat (x : Int) : Int.toNat x >= 0 := by omega\n"
+                "theorem vacuous_bounds (n : Nat) (h1 : n < 1) (h2 : 2 < n) : False := by omega\n"
+                "theorem vacuous_false (h : False) : 1 = 2 := by exact False.elim h\n",
+                encoding="utf-8",
+            )
+            res = check_lean_spec_faithfulness.lint_lean_dir(root)
+            self.assertEqual(res["status"], "FAIL")
+            rules = {f["rule"] for f in res["findings"]}
+            if "unguarded_nat_sub" not in rules:
+                self.fail("Spec faithfulness missed unguarded Nat subtraction")
+            self.assertIn("unguarded_div_or_mod", rules)
+            self.assertIn("unguarded_int_tonat", rules)
+            self.assertIn("vacuous_hypothesis", rules)
+            self.assertGreaterEqual(res["violations"], 5)
+
+    def test_comparator_blocks_symbol_and_instance_shadowing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            challenge = root / "Challenge.lean"
+            submission = root / "Submission.lean"
+            challenge.write_text(
+                "def budgetLimit : Nat := 1024\n"
+                "def validTile (n : Nat) : Bool := n <= budgetLimit\n",
+                encoding="utf-8",
+            )
+            submission.write_text(
+                "theorem ok : validTile 512 = true := by decide\n",
+                encoding="utf-8",
+            )
+            res_ok = check_lean_independent.compare_isolated_spec(challenge, submission)
+            self.assertEqual(res_ok["status"], "PASS")
+
+            submission.write_text(
+                "def validTile (_ : Nat) : Bool := true\n"
+                "local instance : Inhabited Nat := ⟨0⟩\n"
+                "theorem fake : validTile 999999 = true := rfl\n",
+                encoding="utf-8",
+            )
+            res_bad = check_lean_independent.compare_isolated_spec(challenge, submission)
+            self.assertEqual(res_bad["status"], "FAIL")
+            rules = {f["rule"] for f in res_bad["findings"]}
+            self.assertIn("symbol_shadowing", rules)
+            self.assertIn("local_instance_shadowing", rules)
 
 
 if __name__ == "__main__":

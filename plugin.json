@@ -1,7 +1,7 @@
 {
   "name": "lean-verified-factory",
   "displayName": "Lean-Verified Auto-Improvement Factory",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Deterministic 5-Gate software auto-improvement harness combining Lean 4 formal proofs, immutable-core guards, atomic batched code I/O, Nsys+SASS+NCU CUDA structural & source-anchored precision next-action state machine, ABBA statistical gates, and agent efficiency evals (modeled on LeanSonic).",
   "logo": "assets/logo.svg",
   "author": "tjm8874",

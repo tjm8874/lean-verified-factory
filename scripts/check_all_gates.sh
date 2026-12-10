@@ -4,7 +4,8 @@
 #   LEAN_SPEC_DIR            (default: spec) — Gate 1: Lean 4 lexical + env collectAxioms + `lake build`
 #   ALLOW_SKIP_GATE1         (default: 0)    — MUST be explicitly set to 1 to skip missing spec/lake
 #   LEAN_ENV_AXIOM_AUDIT     (default: 1)    — Run environment-level `collectAxioms` when lake builds
-#   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker" or "con-ron" for independent kernel re-check
+#   LEAN_SPEC_FAITHFULNESS   (default: 1)    — Run Guard-Aware Junk-Value & Vacuity Linter on spec dir
+#   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
 #   SSOT_MANIFEST            (optional)      — Gate 2: path to ssot_codegen.toml (Single-Location Lean SSOT guard)
 #   STATIC_CMD               (optional)      — Gate 2: e.g. "cargo clippy -- -D warnings"
@@ -18,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LEAN_SPEC_DIR="${LEAN_SPEC_DIR:-spec}"
 ALLOW_SKIP_GATE1="${ALLOW_SKIP_GATE1:-0}"
 LEAN_ENV_AXIOM_AUDIT="${LEAN_ENV_AXIOM_AUDIT:-1}"
+LEAN_SPEC_FAITHFULNESS="${LEAN_SPEC_FAITHFULNESS:-1}"
 HYGIENE_ROOT="${HYGIENE_ROOT:-.}"
 
 echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
@@ -38,6 +40,9 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
   else
     echo "FAIL: Gate 1 is fail-closed — lake binary or lakefile missing under '$LEAN_SPEC_DIR'. Set ALLOW_SKIP_GATE1=1 to opt out explicitly." >&2
     exit 1
+  fi
+  if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
+    python3 "$SCRIPT_DIR/check_lean_spec_faithfulness.py" "$LEAN_SPEC_DIR"
   fi
   if [ -n "${THEOREM_LOCKS_FILE:-}" ]; then
     python3 "$SCRIPT_DIR/check_theorem_locks.py" "$LEAN_SPEC_DIR" --locks "$THEOREM_LOCKS_FILE"
