@@ -14,7 +14,7 @@
 
 | 層 | 目的 | 本プラグインの実装 |
 | :--- | :--- | :--- |
-| **1. コードベースの形** | 不正状態を表現不能に・SSOT 化・デッドコード除去 | Prose-to-Code 規律・スリム `SKILL.md`（`< 4 KiB`） |
+| **1. コードベースの形** | 不正状態を表現不能に・単一 Lean 4 IR からの多ターゲット SSOT 生成 | `scripts/check_ssot_codegen.py`（Lean IR → Lean/Go/Rust/SQL ゼロドリフト）・Prose-to-Code 規律 |
 | **2. 静的解析** | 実行前の欠陥・秘密情報漏洩・不変コア改変ブロック | `scripts/check_hygiene.py` / `scripts/check_immutable_core.py` |
 | **3. テスト** | ディファレンシャル・ゴールデン・独立 Surprise QA | 参照実装との厳密一致・未知 3 軸コンボの定期レッドチーム監査 |
 | **4. 形式手法** | 全入力に対する不変条件の機械証明（Lean 4） | `scripts/check_lean_axioms.py`（`sorry` / 未承認公理 / `native_decide` 全モジュール監査） |

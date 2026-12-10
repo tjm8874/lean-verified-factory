@@ -35,3 +35,43 @@ Instead of hand-translating critical runtime logic into Lean 4 (which invites P1
 ### Kernel-Checked Code Generation
 - Whenever Lean 4 generates C/CUDA/Rust/Go headers or lookup tables, **never trust runtime-only `@[implemented_by]` codegen** without kernel verification.
 - Emit a companion Lean check module whose generated values are verified by the Lean kernel (`by decide` / `rfl`) against the proved specification, and verify all statements with `scripts/check_theorem_locks.py`.
+
+---
+
+## 3. Single-Location Lean 4 SSOT IR -> Multi-Target Codegen (Lean / Go / Rust / SQL)
+
+Distilled from `LeanRein#116` / `v1.8.0`: **never duplicate state machines, closed enums, or cliff constants** across Lean `inductive` types, Lean string lists, Go/Rust guards, SQL `CHECK` constraints/triggers, or annotation comments (such as `//lean:ensures`). **SSOT must always live in exactly one Lean 4 IR module.**
+
+### Architecture
+
+```text
+           spec/<Project>/SSOTIr.lean   (THE ONLY SSOT)
+    (StateMachine transitions, EnumDomain, CliffConstants)
+                             │
+           `lake exe <gen> emit` (one-way, idempotent)
+     ┌───────────────┬───────┴────────┬──────────────────┐
+     ▼               ▼                ▼                  ▼
+  Lean Types     Runtime Code     SQL DDL / Triggers   JSON Contracts
+ (Gen/*.lean)  (*_gen.go / .rs)  (-- BEGIN GENERATED)  (oracle/enum)
+     │               │                │                  │
+     └───────┬───────┴────────────────┴──────────────────┘
+             ▼
+  Closed-Loop Verification (Gates 1–3):
+  • Gate 1: Prove IR invariants (wf, terminal absorption, reachability,
+            frozen-state step bans, round-trip) via `by decide` + lock statements.
+            Lower generated runtime code back to Lean (`go2lean` / `anneal`) and
+            prove refinement `impl = pure (IR.allows ...)`.
+  • Gate 2: `scripts/check_ssot_codegen.py --manifest <ssot_codegen.toml>`
+            enforces `git diff --exit-code` after regen, balanced generated
+            regions, and ZERO handwritten duplicate literals outside the IR.
+  • Gate 3: 3-way exhaustive differential matrix (`Lean oracle == Runtime == DB`)
+            over every `(state, next_state)` cell + guard mutations (hand-editing
+            generated Go/SQL/Lean, mutating IR, or adding an unmodeled SQL CHECK
+            value must all fail RED).
+```
+
+### Mandatory Rules for Lean SSOT IR Adoption
+1. **Exactly One Authoritative IR**: Define each FSM (`states`, `terminalStates`, `frozenStates`, `transitions`), closed enum (`EnumDomain`), and threshold constant in one `.lean` IR file (`ssot.lean_ir_root` in `templates/ssot_codegen.toml`).
+2. **Enforce at the Database Boundary**: Generate `BEFORE INSERT` / `BEFORE UPDATE OF <col>` SQL triggers directly from the Lean IR into marked `-- BEGIN LEAN-GENERATED SSOT` .. `-- END LEAN-GENERATED SSOT` regions so illegal transitions (e.g., `completed -> running`) `ABORT` even on raw SQL paths.
+3. **Eliminate Handwritten Duplicates**: Delete handwritten transition switches and raw status/enum string literals in runtime code; enforce zero regressions in Gate 2 via `scripts/check_ssot_codegen.py` (`[[forbid_handwritten]]`).
+4. **Closed-Loop Refinement, Not Comment Specs**: Treat comments (`//lean:ensures`) only as extraction metadata, never as the specification source of truth. Prove the lowered runtime function refines the Lean IR directly.

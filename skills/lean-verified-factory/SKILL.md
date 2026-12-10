@@ -15,7 +15,7 @@ Replace vague agent judgment with deterministic code gates. Keep agent discretio
 
 | Layer | Responsibility | Deterministic Tool / Artifact |
 | :--- | :--- | :--- |
-| 1. Codebase Shape | Make illegal states unrepresentable; SSOT catalogs; prune dead code | Type system + module boundaries |
+| 1. Codebase Shape | Make illegal states unrepresentable; Single-Location Lean 4 SSOT IR | Type system + `scripts/check_ssot_codegen.py` (`templates/ssot_codegen.toml`) |
 | 2. Static Analysis | Catch defects & leaks before execution | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py`, linters |
 | 3. Testing | Differential parity, golden tests, red-team surprise QA | Reference vs optimized parity suites |
 | 4. Formal Methods | Prove invariants over all inputs (Lean 4) | `scripts/check_lean_axioms.py` + `lake build` |
@@ -33,9 +33,10 @@ Replace vague agent judgment with deterministic code gates. Keep agent discretio
 
 ### 2. Autonomous Improvement Loop (Per Issue / PR)
 1. **Contract First**: Every Issue must state explicit **5 Machine Gates** acceptance criteria before coding starts.
-2. **Prove Then Implement**: Encode invariants (bounds, conservation laws, state-machine safety) in Lean 4; verify `0 sorry` and `0` unapproved axioms via `scripts/check_lean_axioms.py`.
-3. **Differential & ABBA Verify**: Run `scripts/check_all_gates.sh`. For performance claims, run `scripts/abba_gate.py` (`N >= 3` interleaved `A-B-B-A`).
-4. **Hygiene & Immutable Guard**: Confirm `check_hygiene.py` and `check_immutable_core.py` exit `0` before pushing or posting publicly.
+2. **Single-Location Lean 4 SSOT IR**: Define FSMs, closed enums, and cliff constants in **one** Lean 4 IR module and emit Lean types, Go/Rust/CUDA code, SQL triggers, and JSON contracts one-way (`docs/IMPLEMENTATION_TO_LEAN_BRIDGE.md` §3). Enforce zero regen drift and zero handwritten duplicates via `scripts/check_ssot_codegen.py` (Gate 2) and 3-way `Lean == Runtime == DB` parity (Gate 3).
+3. **Prove Then Implement**: Encode invariants (bounds, conservation laws, state-machine safety) in Lean 4; verify `0 sorry` and `0` unapproved axioms via `scripts/check_lean_axioms.py`.
+4. **Differential & ABBA Verify**: Run `scripts/check_all_gates.sh`. For performance claims, run `scripts/abba_gate.py` (`N >= 3` interleaved `A-B-B-A`).
+5. **Hygiene & Immutable Guard**: Confirm `check_hygiene.py` and `check_immutable_core.py` exit `0` before pushing or posting publicly.
 
 ### 3. Clean-Room Scouting & Independent Surprise QA
 - **External Scout (Periodic)**: Scan MIT/Apache-2.0 repos and arXiv for transferable algorithms and failure modes ("他山の石" self-audits). Distill clean-room specs with 5 Machine Gates; cap Issues per run to prevent queue bloat.

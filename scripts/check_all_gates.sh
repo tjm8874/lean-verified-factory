@@ -6,6 +6,7 @@
 #   LEAN_ENV_AXIOM_AUDIT     (default: 1)    — Run environment-level `collectAxioms` when lake builds
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker" or "con-ron" for independent kernel re-check
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
+#   SSOT_MANIFEST            (optional)      — Gate 2: path to ssot_codegen.toml (Single-Location Lean SSOT guard)
 #   STATIC_CMD               (optional)      — Gate 2: e.g. "cargo clippy -- -D warnings"
 #   DIFF_TEST_CMD            (optional)      — Gate 3: differential / golden parity command
 #   GUARD_MUTATION_CATALOG   (optional)      — Gate 3: path to guards.toml for guard mutation testing
@@ -53,6 +54,9 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   python3 "$SCRIPT_DIR/check_immutable_core.py" --base HEAD
 else
   echo "INFO: Not a git worktree; skipping git diff immutable check."
+fi
+if [ -n "${SSOT_MANIFEST:-}" ]; then
+  python3 "$SCRIPT_DIR/check_ssot_codegen.py" --manifest "$SSOT_MANIFEST" --repo-root "$HYGIENE_ROOT"
 fi
 if [ -n "${STATIC_CMD:-}" ]; then
   eval "$STATIC_CMD"
