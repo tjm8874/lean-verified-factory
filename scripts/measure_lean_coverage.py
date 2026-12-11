@@ -47,10 +47,32 @@ from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
 
-from check_lean_axioms import strip_lean_comments  # noqa: E402
+
+def strip_lean_comments(text: str) -> list[tuple[int, str]]:
+    """Strip `--` line comments and nested `/- ... -/` block comments while preserving line numbers."""
+    out: list[tuple[int, str]] = []
+    depth = 0
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        i = 0
+        n = len(raw)
+        buf: list[str] = []
+        while i < n:
+            if depth == 0 and raw[i : i + 2] == "--":
+                break
+            if raw[i : i + 2] == "/-":
+                depth += 1
+                i += 2
+                continue
+            if depth > 0 and raw[i : i + 2] == "-/":
+                depth -= 1
+                i += 2
+                continue
+            if depth == 0:
+                buf.append(raw[i])
+            i += 1
+        out.append((lineno, "".join(buf)))
+    return out
 
 DEFAULT_EXCLUDE_GLOBS = [
     ".git/**",
