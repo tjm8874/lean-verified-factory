@@ -17,7 +17,7 @@ Instead of relying on verbose prompts or vague "software factory" buzzwords, thi
 | Layer | Principle | Deterministic Mechanism in This Plugin |
 | :--- | :--- | :--- |
 | **1. Codebase Shape** | Make illegal states unrepresentable; Single-Location Lean 4 SSOT IR | `scripts/check_ssot_codegen.py` (Lean IR → Lean/Go/Rust/SQL zero-drift), `SKILL.md` |
-| **2. Static Analysis** | Catch defects & leaks before running anything | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py` |
+| **2. Static Analysis** | Catch defects, leaks & measure Lean coverage | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py`, `scripts/measure_lean_coverage.py` (constants / functions / decisions & loops across Go, Rust, CUDA, SQL) |
 | **3. Testing** | Differential parity, golden tests, red-team surprise QA | Reference-vs-optimized parity & untested 3-way combo QA |
 | **4. Formal Methods** | Prove invariants over *all* inputs (Lean 4) | `scripts/check_lean_axioms.py` (`0 sorry`, `0` unapproved axioms) + `lake build` |
 | **5. Runtime** | Statistical proof & deterministic GPU bottleneck ranking | `scripts/abba_gate.py`, `scripts/cuda_next.py` (`cuda-perf-loop`) |
@@ -55,6 +55,13 @@ DIFF_TEST_CMD="cargo test --release" \
 ### Evaluate Your Own Agent / Skill Changes
 ```bash
 python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl
+```
+
+### Measure Lean 4 Verification Coverage (Constants / Functions / Decisions & Loops)
+```bash
+python3 scripts/measure_lean_coverage.py . --markdown
+# Optional Gate 2 thresholds & ratchet:
+python3 scripts/measure_lean_coverage.py . --config templates/lean_coverage.toml --baseline coverage_baseline.json --ratchet
 ```
 
 ### Run Self-Tests

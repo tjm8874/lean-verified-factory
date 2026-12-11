@@ -15,7 +15,7 @@
 | 層 | 目的 | 本プラグインの実装 |
 | :--- | :--- | :--- |
 | **1. コードベースの形** | 不正状態を表現不能に・単一 Lean 4 IR からの多ターゲット SSOT 生成 | `scripts/check_ssot_codegen.py`（Lean IR → Lean/Go/Rust/SQL ゼロドリフト）・Prose-to-Code 規律 |
-| **2. 静的解析** | 実行前の欠陥・秘密情報漏洩・不変コア改変ブロック | `scripts/check_hygiene.py` / `scripts/check_immutable_core.py` |
+| **2. 静的解析** | 実行前の欠陥・秘密情報漏洩・不変コア改変ブロック・Lean 網羅率実測 | `scripts/check_hygiene.py` / `scripts/check_immutable_core.py` / `scripts/measure_lean_coverage.py`（Go/Rust/CUDA/SQL の定数・関数・判断文/ループ網羅率） |
 | **3. テスト** | ディファレンシャル・ゴールデン・独立 Surprise QA | 参照実装との厳密一致・未知 3 軸コンボの定期レッドチーム監査 |
 | **4. 形式手法** | 全入力に対する不変条件の機械証明（Lean 4） | `scripts/check_lean_axioms.py`（`sorry` / 未承認公理 / `native_decide` 全モジュール監査） |
 | **5. ランタイム** | ノイズ排除 ABBA 統計判定 & Nsys×SASS 自動処方箋ループ | `scripts/abba_gate.py`、`scripts/cuda_next.py` (`cuda-perf-loop`) |
@@ -53,6 +53,13 @@ DIFF_TEST_CMD="cargo test --release" \
 ### スキル・モデル変更の効果を定量評価
 ```bash
 python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl
+```
+
+### Lean 4 検証網羅率（定数・関数・判断文/ループ）を実測
+```bash
+python3 scripts/measure_lean_coverage.py . --markdown
+# Gate 2 しきい値・ラチェット監視付き:
+python3 scripts/measure_lean_coverage.py . --config templates/lean_coverage.toml --baseline coverage_baseline.json --ratchet
 ```
 
 ### ツール自身の自己テストを実行

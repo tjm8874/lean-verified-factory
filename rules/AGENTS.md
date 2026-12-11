@@ -4,7 +4,7 @@
 2. **Immutable Core Protection**: Never modify protected axioms, golden tests, CI gates, or `CODEOWNERS` without an explicit `human-core-override` approval. Never weaken a gate to make a failing change pass.
 3. **5 Machine Gates Required for Every Change**:
    - **Gate 1 (Formal)**: Lean 4 `lake build` with `0` errors, `0` `sorry`, and `0` unapproved axioms.
-   - **Gate 2 (Static, Hygiene & Zero-Drift Docs/CI)**: Type/lint checks, binary/LOC bloat guard, 40-char SHA-pinned CI actions, source/AST-generated API reference `--check`, and zero leaked secrets/local paths/private hosts.
+   - **Gate 2 (Static, Hygiene & Zero-Drift Docs/CI)**: Type/lint checks, binary/LOC bloat guard, 40-char SHA-pinned CI actions, source/AST-generated API reference `--check`, Lean verification coverage ratchet (`scripts/measure_lean_coverage.py` — constants / functions / decisions & loops), and zero leaked secrets/local paths/private hosts.
    - **Gate 3 (Differential / Golden)**: Bit-exact or tolerance-bounded parity against a trusted reference (e.g., reference vs optimized, `C=1` vs `C=N`, spec off vs spec on).
    - **Gate 4 (Statistical Perf — ABBA)**: Any performance claim must pass interleaved `A-B-B-A` (`N >= 3`) measurement without regression.
    - **Gate 5 (Red-Team, Real Red→Green & Zero-Drift Black-Box E2E)**: Multi-feature planted-fault QA, Real Red→Green bug-fix regression tests (must compile and fail on an **assertion** — never a build error — on the pre-fix commit, then pass post-fix), plus out-of-process compiled-binary E2E enforcing `100%` AST-verified operation/request-field/response-key coverage without touching core runtime code.

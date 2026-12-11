@@ -16,7 +16,7 @@ Replace vague agent judgment with deterministic code gates. Keep agent discretio
 | Layer | Responsibility | Deterministic Tool / Artifact |
 | :--- | :--- | :--- |
 | 1. Codebase Shape | Make illegal states unrepresentable; Single-Location Lean 4 SSOT IR | Type system + `scripts/check_ssot_codegen.py` (`templates/ssot_codegen.toml`) |
-| 2. Static Analysis | Catch defects & leaks before execution | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py`, linters |
+| 2. Static Analysis | Catch defects, leaks & enforce Lean coverage ratchet | `scripts/check_hygiene.py`, `scripts/check_immutable_core.py`, `scripts/measure_lean_coverage.py` |
 | 3. Testing | Differential parity, golden tests, red-team surprise QA | Reference vs optimized parity suites |
 | 4. Formal Methods | Prove invariants over all inputs (Lean 4) | `scripts/check_lean_axioms.py` + `lake build` |
 | 5. Runtime | Assertions, sanitizers, interleaved ABBA perf verification | `scripts/abba_gate.py` |

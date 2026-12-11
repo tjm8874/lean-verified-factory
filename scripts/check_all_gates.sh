@@ -8,6 +8,7 @@
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
 #   SSOT_MANIFEST            (optional)      — Gate 2: path to ssot_codegen.toml (Single-Location Lean SSOT guard)
+#   LEAN_COVERAGE_CONFIG     (optional)      — Gate 2: path to lean_coverage.toml (const/fn/decision Lean coverage gate)
 #   STATIC_CMD               (optional)      — Gate 2: e.g. "cargo clippy -- -D warnings"
 #   DIFF_TEST_CMD            (optional)      — Gate 3: differential / golden parity command
 #   GUARD_MUTATION_CATALOG   (optional)      — Gate 3: path to guards.toml for guard mutation testing
@@ -62,6 +63,9 @@ else
 fi
 if [ -n "${SSOT_MANIFEST:-}" ]; then
   python3 "$SCRIPT_DIR/check_ssot_codegen.py" --manifest "$SSOT_MANIFEST" --repo-root "$HYGIENE_ROOT"
+fi
+if [ -n "${LEAN_COVERAGE_CONFIG:-}" ]; then
+  python3 "$SCRIPT_DIR/measure_lean_coverage.py" "$HYGIENE_ROOT" --config "$LEAN_COVERAGE_CONFIG"
 fi
 if [ -n "${STATIC_CMD:-}" ]; then
   eval "$STATIC_CMD"

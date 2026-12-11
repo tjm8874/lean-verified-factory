@@ -18,3 +18,11 @@ target = "if is_nat_sub and not _has_sub_guard(lhs, rhs, guard_ctx):"
 replacement = "if False and is_nat_sub and not _has_sub_guard(lhs, rhs, guard_ctx):"
 test_cmd = "python3 tests/test_factory_tools.py TestFactoryTools.test_spec_faithfulness_red_team_gaming_blocked"
 expected_failure_line = "AssertionError: Spec faithfulness missed unguarded Nat subtraction"
+
+[[guard]]
+id = "lean_coverage_rejects_fake_theorems"
+file = "scripts/measure_lean_coverage.py"
+target = "if cand in lean_index.theorems and cand not in seen:"
+replacement = "if True and cand not in seen:"
+test_cmd = "python3 tests/test_factory_tools.py TestFactoryTools.test_lean_coverage_measures_go_rust_cuda_sql_and_blocks_fake_theorems"
+expected_failure_line = "AssertionError: Coverage accepted fake Lean theorem anchor"

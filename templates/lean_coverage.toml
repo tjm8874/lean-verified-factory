@@ -1,0 +1,49 @@
+# Lean Verification Coverage Configuration Template (Gate 2)
+# Measures 3 deterministic Lean 4 coverage dimensions across Go, Rust, CUDA/C++, and SQL:
+#   1. Constant symbol coverage (Lean SSOT generated/referenced + theorem-anchored)
+#   2. Function / feature definition coverage (L1 generated/extracted, L2 SSOT-wired, L3 theorem-anchored)
+#   3. Decision & loop coverage (if/else if/match/switch/WHEN + for/while/range/loop)
+
+[coverage]
+spec_dir = "spec"
+# Paths excluded from production coverage denominators (tests, vendored code, build artifacts, tools)
+exclude_globs = [
+  ".git/**",
+  ".lake/**",
+  "target/**",
+  "dist/**",
+  "vendor/**",
+  "node_modules/**",
+  "tests/**",
+  "benches/**",
+  "tools/**",
+  "**/*_test.go",
+  "**/tests/**",
+]
+# Optional: restrict strict gate thresholds to safety/invariant-critical domain modules.
+# Leave empty to apply thresholds to the entire production codebase.
+critical_globs = [
+  "internal/policy/**",
+  "internal/store/**",
+  "db/schema.sql",
+  "crates/*/src/generated_*.rs",
+  "crates/*/src/vram_admission.rs",
+  "kernels/include/**",
+]
+# Optional: extra globs always treated as Lean-generated SSOT files (in addition to auto header detection)
+generated_globs = [
+  "**/*_gen.go",
+  "**/generated_*.rs",
+  "**/*_verified.cuh",
+]
+# Optional: functions whose semantics are mechanically extracted into Lean (e.g., via go2lean or extract_vram_refinement.py)
+extracted_functions = []
+
+[thresholds]
+# Set any threshold > 0.0 to enforce fail-closed Gate 2 minimums (evaluated on critical_globs if non-empty, else overall).
+min_const_ssot_pct = 0.0
+min_const_verified_pct = 0.0
+min_fn_ssot_wired_pct = 0.0
+min_fn_verified_pct = 0.0
+min_decision_guarded_pct = 0.0
+min_decision_verified_pct = 0.0
