@@ -75,7 +75,11 @@ if [ -n "${SSOT_MANIFEST:-}" ]; then
   python3 "$SCRIPT_DIR/check_ssot_codegen.py" --manifest "$SSOT_MANIFEST" --repo-root "$HYGIENE_ROOT"
 fi
 if [ -n "${LEAN_COVERAGE_CONFIG:-}" ]; then
-  python3 "$SCRIPT_DIR/measure_lean_coverage.py" "$HYGIENE_ROOT" --config "$LEAN_COVERAGE_CONFIG"
+  COV_ARGS=("$HYGIENE_ROOT" --config "$LEAN_COVERAGE_CONFIG")
+  if [ "${LEAN_COVERAGE_REQUIRE_GO_AST:-0}" = "1" ]; then
+    COV_ARGS+=(--require-go-ast)
+  fi
+  python3 "$SCRIPT_DIR/measure_lean_coverage.py" "${COV_ARGS[@]}"
 fi
 if [ -n "${STATIC_CMD:-}" ]; then
   eval "$STATIC_CMD"
