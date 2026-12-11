@@ -992,6 +992,100 @@ class TestFactoryTools(unittest.TestCase):
             self.assertEqual(ratchet_fail["status"], "FAIL")
             self.assertEqual(ratchet_fail["violations"][0]["rule"], "coverage_ratchet_regression")
 
+    def test_spec_faithfulness_issue11_disjunction_rat_and_arith_eq(self) -> None:
+        """Real Red->Green regression test for #11: disjunctions, Rat open intervals, and arithmetic eqs."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Valid11.lean").write_text(
+                "theorem disj_ok (n : Nat) (h : n = 0 ∨ n = 1) : n <= 1 := by omega\n"
+                "theorem rat_open_ok (x : Rat) (h1 : 0 < x) (h2 : x < 1) : x != 2 := by omega\n"
+                "theorem arith_eq_ok (a : Nat) (h : a + 1 = 2) : a = 1 := by omega\n"
+                "theorem real_open_ok (r : Real) (h1 : 0 < r) (h2 : r < 1) : True := trivial\n",
+                encoding="utf-8",
+            )
+            res_ok = check_lean_spec_faithfulness.lint_lean_dir(root)
+            self.assertEqual(res_ok["status"], "PASS", res_ok)
+            self.assertEqual(res_ok["violations"], 0)
+
+            (root / "Invalid11.lean").write_text(
+                "theorem bad_false (h : False) : 1 = 2 := False.elim h\n"
+                "theorem bad_eq_conflict (n : Nat) (h1 : n = 0) (h2 : n = 1) : False := by omega\n"
+                "theorem bad_interval (n : Nat) (h1 : n < 1) (h2 : 2 < n) : False := by omega\n"
+                "theorem bad_literal (h : 1 = 2) : False := by omega\n",
+                encoding="utf-8",
+            )
+            res_bad = check_lean_spec_faithfulness.lint_lean_dir(root)
+            self.assertEqual(res_bad["status"], "FAIL")
+            vac_theorems = {f["theorem"] for f in res_bad["findings"] if f["rule"] == "vacuous_hypothesis"}
+            self.assertEqual(vac_theorems, {"bad_false", "bad_eq_conflict", "bad_interval", "bad_literal"})
+
+    def test_spec_premise_mutation_detects_dead_hypothesis(self) -> None:
+        """Gate 3 (#12): Spec Premise Mutation flags dead/unused guard premises as SURVIVED."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Spec.lean").write_text(
+                "theorem tight_guard (a b : Nat) (h : b <= a) : a - b + b = a := by omega\n"
+                "theorem dead_guard (a : Nat) (h_dead : 0 < a) : a = a := rfl\n",
+                encoding="utf-8",
+            )
+
+            def fake_lean_check(source: str, _cwd: Path) -> bool:
+                if "theorem tight_guard" in source and "(h : b <= a)" not in source:
+                    return False
+                if "theorem dead_guard" in source and "(h_dead : 0 < a)" not in source:
+                    return True
+                return True
+
+            res = check_lean_spec_faithfulness.run_spec_premise_mutation(root, check_fn=fake_lean_check)
+            self.assertEqual(res["status"], "FAIL")
+            self.assertEqual(res["killed"], 1)
+            self.assertEqual(res["survived"], 1)
+            outcomes = {m["theorem"]: m["outcome"] for m in res["mutants"]}
+            self.assertEqual(outcomes["tight_guard"], "KILLED")
+            self.assertEqual(outcomes["dead_guard"], "SURVIVED")
+
+            locks = root / "locks.json"
+            locks.write_text(json.dumps({"theorems": {"tight_guard": "hash"}}), encoding="utf-8")
+            res_locked = check_lean_spec_faithfulness.run_spec_premise_mutation(
+                root, locks_file=locks, check_fn=fake_lean_check
+            )
+            self.assertEqual(res_locked["status"], "PASS")
+            self.assertEqual(res_locked["killed"], 1)
+            self.assertEqual(res_locked["survived"], 0)
+
+    def test_proof_modularity_linter_flags_monolithic_and_simp_star(self) -> None:
+        """Gate 2 (#12): Proof Modularity Linter flags monolithic proofs (>80 lines) and unbounded `simp [*]`."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            long_body = "\n".join(f"  have h{i} : True := trivial" for i in range(85))
+            (root / "Big.lean").write_text(
+                f"theorem giant (x : Nat) : x = x := by\n{long_body}\n  simp [*]\n",
+                encoding="utf-8",
+            )
+            res = check_lean_spec_faithfulness.lint_lean_dir(root, strict_modularity=False)
+            self.assertEqual(res["status"], "PASS")
+            mod_rules = {f["rule"] for f in res["modularity"]["findings"]}
+            self.assertIn("monolithic_proof", mod_rules)
+            self.assertIn("unbounded_simp_star", mod_rules)
+
+            res_strict = check_lean_spec_faithfulness.lint_lean_dir(root, strict_modularity=True)
+            self.assertEqual(res_strict["status"], "FAIL")
+
+    def test_env_junk_scan_parses_metam_vacuous_and_unguarded(self) -> None:
+        """Gate 1 (#12): MetaM Expr AST template covers Expr.forallE, Or, Rat, and parser flags violations."""
+        tmpl = check_lean_spec_faithfulness.ENV_JUNK_LEAN_TEMPLATE
+        for token in (".forallE", "`Or", "`Rat", "`Nat.sub", "hasDominatingGuard", "ENV_VACUOUS:", "ENV_UNGUARDED:"):
+            self.assertIn(token, tmpl)
+        parsed = check_lean_spec_faithfulness.parse_env_scan_output(
+            "ENV_JUNK_CANDIDATE:Foo.bar::#[`Nat.sub]\n"
+            "ENV_UNGUARDED:Foo.bar::Nat.sub\n"
+            "ENV_VACUOUS:Foo.baz::direct_False_binder\n"
+            "ENV_JUNK_SCAN_DONE\n"
+        )
+        self.assertEqual(len(parsed["env_candidates"]), 1)
+        self.assertEqual(parsed["env_unguarded"][0]["theorem"], "Foo.bar")
+        self.assertEqual(parsed["env_vacuous"][0]["theorem"], "Foo.baz")
+
 
 if __name__ == "__main__":
     unittest.main()

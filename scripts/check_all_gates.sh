@@ -43,7 +43,17 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
     exit 1
   fi
   if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
-    python3 "$SCRIPT_DIR/check_lean_spec_faithfulness.py" "$LEAN_SPEC_DIR"
+    FAITH_ARGS=("$LEAN_SPEC_DIR")
+    if [ "${LEAN_SPEC_MODULARITY_STRICT:-0}" = "1" ]; then
+      FAITH_ARGS+=(--strict-modularity)
+    fi
+    if [ "${LEAN_SPEC_MUTATION:-0}" = "1" ]; then
+      FAITH_ARGS+=(--spec-mutation)
+      if [ -n "${THEOREM_LOCKS_FILE:-}" ]; then
+        FAITH_ARGS+=(--locks "$THEOREM_LOCKS_FILE")
+      fi
+    fi
+    python3 "$SCRIPT_DIR/check_lean_spec_faithfulness.py" "${FAITH_ARGS[@]}"
   fi
   if [ -n "${THEOREM_LOCKS_FILE:-}" ]; then
     python3 "$SCRIPT_DIR/check_theorem_locks.py" "$LEAN_SPEC_DIR" --locks "$THEOREM_LOCKS_FILE"
