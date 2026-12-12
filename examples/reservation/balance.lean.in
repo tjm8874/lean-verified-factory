@@ -1,0 +1,81 @@
+prelude
+import Expected
+import Anneal.MirSymExec.Exec
+
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirSymExec Anneal.MirTotal Spec
+
+noncomputable def v (i : Nat) : SymScalar := .var i .i32 false
+noncomputable def lit (i : Nat) : SymScalar := .lit ⟨.i32, false, BitVec.ofNat 128 i⟩
+noncomputable def args : List SymVal := [.scalar (.var 0 .i32 false), .scalar (.var 1 .i32 false), .bool (.var 2)]
+def env (x y : BitVec 128) (k : Bool) : SymEnv :=
+  fun n => cond (Nat.beq n 0) (word x) (cond (Nat.beq n 1) (word y) (.bool k))
+
+theorem mapped (x y : BitVec 128) (k : Bool) (hx : truncateBits .i32 x = x) (hy : truncateBits .i32 y = y) :
+    args.map (SymVal.eval (env x y k)) = [.scalar ⟨.i32, false, x⟩, .scalar ⟨.i32, false, y⟩, .bool k] := by
+  change [word (truncateBitsComp .i32 x), word (truncateBitsComp .i32 y), .bool k] = _
+  rw [truncateBitsComp_eq, hx, truncateBitsComp_eq, hy]
+  rfl
+
+
+set_option maxHeartbeats 2000000 in
+theorem verify : Expected.claim := by
+  have run : symRunPaths Captured.body_0 96 (.lit true) (symEntry Captured.body_0 args) =
+      some [(.var 2, .scalar (.binOp .sub (v 1) (v 0))), (.not (.var 2), .scalar (v 1))] := rfl
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, Captured.body_0, rfl, ?_⟩
+  · intro id body found
+    cases id with
+    | succ _ => cases found
+    | zero =>
+      injection found with e
+      subst e
+      refine bodyVerified_of_symRunPaths rfl rfl run (fun vs tail0 _ => ?_)
+      change checkArgsMatch vs [.int .i32 false, .int .i32 false, .bool] = true at tail0
+      let ⟨vx, rest1, ex, hvx, tail1⟩ := checkArgsMatch_cons_iff.mp tail0
+      let ⟨x, dx, hx⟩ := checkVal_int_iff.mp hvx
+      let ⟨vy, rest2, ey, hvy, tail2⟩ := checkArgsMatch_cons_iff.mp tail1
+      let ⟨y, dy, hy⟩ := checkVal_int_iff.mp hvy
+      let ⟨vk, rest3, ek, hvk, tail3⟩ := checkArgsMatch_cons_iff.mp tail2
+      let ⟨k, dk⟩ := checkVal_bool_iff.mp hvk
+      refine ⟨env x y k, ?_⟩
+      rw [ex, dx, ey, dy, ek, dk, checkArgsMatch_nil_iff.mp tail3, mapped x y k hx hy]
+  · intro x y k hx hy
+    let ⟨p, mem, pc, exec⟩ := symRunPaths_sound rfl run (env x y k) rfl
+    rw [symEntry_toState, mapped x y k hx hy] at exec
+    have valid : checkArgsMatch [.scalar ⟨.i32, false, x⟩, .scalar ⟨.i32, false, y⟩, .bool k] [.int .i32 false, .int .i32 false, .bool] = true :=
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨x, rfl, hx⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨y, rfl, hy⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_bool_iff.mpr ⟨k, rfl⟩,
+      rfl⟩⟩⟩
+    have eq : p.2.eval (env x y k) = result x y k := by
+      cases mem with
+      | head =>
+        change k = true at pc
+        subst k
+        have calcOp : evalBinOpComp .sub (word y) (word x) =
+            .ok (word (truncateBits .i32 (bvOfInt 128 (num y - num x)))) := by
+          rw [evalBinOpComp_eq]
+          unfold word evalBinOp evalArithOp truncateScalar
+          dsimp only
+          have off (z : Bool) : (z && false) = false := by cases z <;> rfl
+          exact ite_bool_false (off _)
+        change Val.scalar (match evalBinOpComp .sub (word (truncateBitsComp .i32 y))
+          (word (truncateBitsComp .i32 x)) with
+          | .ok (.scalar sv) => sv
+          | _ => ⟨.i32, false, BitVec.ofNat 128 0⟩) = _
+        rw [truncateBitsComp_eq, hy, truncateBitsComp_eq, hx, calcOp]
+        rfl
+      | tail _ t =>
+        cases t with
+        | tail _ h => cases h
+        | head =>
+          change (!k) = true at pc
+          cases k with
+          | true => cases pc
+          | false =>
+            change word (truncateBitsComp .i32 y) = word y
+            rw [truncateBitsComp_eq, hy]
+    rw [eq] at exec
+    exact behavior_of_returns rfl rfl valid (executes_returns exec)
+
+end Proof

@@ -60,12 +60,13 @@ def generate(out):
     return vectors
 
 
-def stage(out, name, rules):
+def stage(out, name, rules, example=EXAMPLE):
     template = "MirSpec.lean.in" if name == "add" else name + ".in"
-    spec = (EXAMPLE / template).read_text()
+    spec = (example / template).read_text()
     if name != "add":
-        (out / "Proof.lean").write_text((EXAMPLE / "Symbolic.lean.in").read_text() + "\n"
-                                        + (EXAMPLE / (name + ".lean.in")).read_text())
+        (out / "Proof.lean").write_text(((example / "Symbolic.lean.in").read_text() + "\n"
+                                         if (example / "Symbolic.lean.in").exists() else "")
+                                        + (example / (name + ".lean.in")).read_text())
     require(spec.count("-- RULES") == 1, "missing shared Lean rules")
     (out / "Spec.lean").write_text(spec.replace("-- RULES", rules))
     request = {

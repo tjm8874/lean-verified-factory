@@ -1,0 +1,79 @@
+prelude
+import Expected
+import Anneal.MirSymExec.Exec
+
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirSymExec Anneal.MirTotal Spec
+
+noncomputable def v (i : Nat) : SymScalar := .var i .i32 false
+noncomputable def lit (i : Nat) : SymScalar := .lit ⟨.i32, false, BitVec.ofNat 128 i⟩
+noncomputable def args : List SymVal := [.scalar (.var 0 .i32 false), .scalar (.var 1 .i32 false), .scalar (.var 2 .i32 false), .bool (.var 3), .bool (.var 4)]
+def env (s x y : BitVec 128) (a c : Bool) : SymEnv :=
+  fun n => cond (Nat.beq n 0) (word s) (cond (Nat.beq n 1) (word x) (cond (Nat.beq n 2) (word y) (cond (Nat.beq n 3) (.bool a) (.bool c))))
+
+theorem mapped (s x y : BitVec 128) (a c : Bool) (hs : truncateBits .i32 s = s) (hx : truncateBits .i32 x = x) (hy : truncateBits .i32 y = y) :
+    args.map (SymVal.eval (env s x y a c)) = [.scalar ⟨.i32, false, s⟩, .scalar ⟨.i32, false, x⟩, .scalar ⟨.i32, false, y⟩, .bool a, .bool c] := by
+  change [word (truncateBitsComp .i32 s), word (truncateBitsComp .i32 x), word (truncateBitsComp .i32 y), .bool a, .bool c] = _
+  rw [truncateBitsComp_eq, hs, truncateBitsComp_eq, hx, truncateBitsComp_eq, hy]
+  rfl
+
+def n (x : BitVec 128) := decodeScalarComp ⟨.i32, false, truncateBitsComp .i32 x⟩
+theorem norm (x : BitVec 128) (h : truncateBits .i32 x = x) : n x = num x := by
+  unfold n num
+  rw [decodeScalarComp_eq, truncateBitsComp_eq, h]
+
+set_option maxHeartbeats 500000 in
+theorem verify : Expected.claim := by
+  let output : SymVal := .bool (.bin .bitOr
+        (.bin .bitAnd (.bin .bitAnd (.bin .bitAnd
+          (.bin .bitAnd (.cmp .eq (v 0) (lit 0)) (.not (.var 4))) (.var 3))
+          (.cmp .lt (lit 0) (v 1))) (.cmp .le (v 1) (v 2)))
+        (.bin .bitAnd (.cmp .eq (v 0) (lit 1)) (.var 4)))
+  have steps : symRunSteps Captured.body_0 56 (symEntry Captured.body_0 args) =
+      .ret output := rfl
+  have run := symRunSteps_ret_symRun steps
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, Captured.body_0, rfl, ?_⟩
+  · intro id body found
+    cases id with
+    | succ _ => cases found
+    | zero =>
+      injection found with e
+      subst e
+      refine symRun_bodyVerified rfl rfl run (fun vs tail0 _ => ?_)
+      change checkArgsMatch vs [.int .i32 false, .int .i32 false, .int .i32 false, .bool, .bool] = true at tail0
+      let ⟨vs, rest1, es, hvs, tail1⟩ := checkArgsMatch_cons_iff.mp tail0
+      let ⟨s, ds, hs⟩ := checkVal_int_iff.mp hvs
+      let ⟨vx, rest2, ex, hvx, tail2⟩ := checkArgsMatch_cons_iff.mp tail1
+      let ⟨x, dx, hx⟩ := checkVal_int_iff.mp hvx
+      let ⟨vy, rest3, ey, hvy, tail3⟩ := checkArgsMatch_cons_iff.mp tail2
+      let ⟨y, dy, hy⟩ := checkVal_int_iff.mp hvy
+      let ⟨va, rest4, ea, hva, tail4⟩ := checkArgsMatch_cons_iff.mp tail3
+      let ⟨a, da⟩ := checkVal_bool_iff.mp hva
+      let ⟨vc, rest5, ec, hvc, tail5⟩ := checkArgsMatch_cons_iff.mp tail4
+      let ⟨c, dc⟩ := checkVal_bool_iff.mp hvc
+      refine ⟨env s x y a c, ?_⟩
+      rw [es, ds, ex, dx, ey, dy, ea, da, ec, dc, checkArgsMatch_nil_iff.mp tail5, mapped s x y a c hs hx hy]
+  · intro s x y a c hs hx hy
+    have exec := symRun_executes run (env s x y a c)
+    rw [symEntry_toState, mapped s x y a c hs hx hy] at exec
+    have valid : checkArgsMatch [.scalar ⟨.i32, false, s⟩, .scalar ⟨.i32, false, x⟩, .scalar ⟨.i32, false, y⟩, .bool a, .bool c] [.int .i32 false, .int .i32 false, .int .i32 false, .bool, .bool] = true :=
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨s, rfl, hs⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨x, rfl, hx⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨y, rfl, hy⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_bool_iff.mpr ⟨a, rfl⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_bool_iff.mpr ⟨c, rfl⟩,
+      rfl⟩⟩⟩⟩⟩
+    have eq : output.eval (env s x y a c) = result s x y a c := by
+        dsimp only [output, SymVal.eval, SymBool.eval, SymScalar.eval, env, v, lit, cond, Nat.beq, word]
+        have z : truncateBitsComp .i32 (BitVec.ofNat 128 0) = BitVec.ofNat 128 0 := rfl
+        have o : truncateBitsComp .i32 (BitVec.ofNat 128 1) = BitVec.ofNat 128 1 := rfl
+        rw [z, o]
+        change Val.bool (((((intBeqComp (n s) 0 && !c) && a) && intBltComp 0 (n x)) &&
+          intBleComp (n x) (n y)) || (intBeqComp (n s) 1 && c)) = _
+        rw [intBeqComp_eq_beq, intBeqComp_eq_beq, intBltComp_eq_dec, intBleComp_eq_dec,
+            norm s hs, norm x hx, norm y hy]
+        rfl
+    rw [eq] at exec
+    exact behavior_of_returns rfl rfl valid (executes_returns exec)
+
+end Proof

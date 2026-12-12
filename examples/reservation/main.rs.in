@@ -1,0 +1,16 @@
+#[path = "lib.rs"] mod policy;
+fn step(i:Input) -> Output {
+    if i.state > 2 { return Output{accepted:false,state:i.state,remaining:i.remaining} }
+    let ok = policy::accept(i.state,i.requested,i.remaining,i.auth,i.commit);
+    Output{accepted:ok,state:policy::advance(i.state,ok),
+           remaining:policy::balance(i.requested,i.remaining,ok && !i.commit)}
+}
+fn main() {
+    for line in std::io::stdin().lines() {
+        let line = line.unwrap();
+        let v:Vec<_> = line.split_whitespace().collect();
+        let o = step(Input{state:v[0].parse().unwrap(),requested:v[1].parse().unwrap(),
+            remaining:v[2].parse().unwrap(),auth:v[3].parse().unwrap(),commit:v[4].parse().unwrap()});
+        println!("{} {} {}",o.accepted,o.state,o.remaining);
+    }
+}
