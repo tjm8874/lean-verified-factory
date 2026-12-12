@@ -6,124 +6,157 @@ Use Lean 4.36.0, Python 3.12 and the pinned x86_64-unknown-linux-gnu
 Anneal distribution. Put its rust/bin first among Rust installations
 (sibling bin/anneal-rustc-capture, lean/bin/lean and share/anneal/prebuilt/lib).
 Use a clean LeanSonic checkout at f8ba0687614b4f6c2cf59c26b04255b7a3f41d9e.
-## Profile v2 unit proofs
 
-Run from the factory root in a new directory. These commands use separate
-outputs so that the model proof never counts as a solver receipt.
+## Whole solver results
+
+The [original LeanSonic solver](https://github.com/tjm8874/LeanSonic/blob/f8ba0687614b4f6c2cf59c26b04255b7a3f41d9e/crates/leansonic-core/src/vram_admission.rs)
+and the generated solver both pass Profile v2 verification on the same
+experimental Anneal build with `usize::checked_div`. The extension changes
+the trusted model. The original Anneal pin still fails to capture the
+original solver. Both runs use the same ten required units.
+
+| Directory under units/ | Verified functions | Original pin | Extension |
+| --- | --- | ---: | ---: |
+| live | Unchanged effective_memory_budget, memory_plan_fits, solve_vram_plan | 2/3 | 3/3 |
+| inline | Both budget functions from the [alternate template](units/inline.rs.in) and the emitted solve_vram_plan | 3/3 | 3/3 |
+| saturating_sub, saturating_add, saturating_mul | Isolated usize operations | 3/3 | 3/3 |
+| guarded | [Alternate max_fit_layers](units/guarded.rs.in) | 1/1 | 1/1 |
+
+### Reproduce the ten receipts
+
+Run from the Factory root with `sonic` pointing at that clean checkout.
+Keep `ANNEAL_DIR` and the installed distribution at the original pin.
+The separate local experiment used Anneal commit
+`333ea594b2be2b95ccbd22acf592ef60db92be93`. If using its saved
+`checked-div.patch`, apply and commit it in a clean clone of the pin.
+Set `ext` to that checkout. The harness checks the Git diff against
+SHA-256 `e59fe517d2ff115772af5a5e83dab4a2cc93106a668364040e025900b0639696`
+and checks each receipt against model manifest SHA-256
+`36b0b6caec835450d3b2a3c3356da9941bb03c473fd7ad9d45498777cbea7a2f`.
+Use a fresh output directory each time.
 
 ```sh
 work=$(mktemp -d)
-python3 scripts/check_vram_units.py "$sonic" "$work/units" --jobs 4
-python3 scripts/check_vram_solver.py "$sonic" "$work/model"
-python3 scripts/check_vram_link.py "$sonic" "$work/link"
-(cd "$work/link" && sha256sum --quiet -c SHA256SUMS)
-(cd "$work/units" && sha256sum --quiet -c SHA256SUMS)
-(cd "$work/model" && sha256sum --quiet -c SHA256SUMS)
-```
-
-The unit command expects nine fresh Profile v2 selected-unit proofs.
-Adding `--strict` also requires both whole solver proofs and exits 1 on
-this pin after writing summary.json with only live/solve_vram_plan missing. The original reproduction and
-projection experiments below remain separate.
-
-| Directory under units/ | Proved scope |
-| --- | --- |
-| live | Unmodified LeanSonic effective_memory_budget and memory_plan_fits |
-| inline | Alternate [budget template](units/inline.rs.in) for both budget functions and the emitted solve_vram_plan with its four callees |
-| saturating_sub, saturating_add, saturating_mul | Three isolated usize functions through normal return |
-| guarded | [Alternate max_fit_layers](units/guarded.rs.in) with explicit zero test and min |
-
-Each result covers every ValidEntryArgsV2 query under the pinned experimental
-semantics, including unchanged caller memory. The budget specs use the same
-cap and budget definitions as Replay.lean. Topology is a bool for inline
-and a checked enum tag for live. The original room-based adapter has only
-the projection results below for its two budget functions. The guarded copy
-drops const on the private helper to call min on this compiler. No changes
-are made to the upstream or downstream checkout.
-
-The generator in scripts/vram_proof.py emits RunsV2 traces and uses
-evalStepV2_coreCall_contract_ok to bypass the unsupported symbolic tactic.
-The Lean kernel checks every transition against the captured body. The
-expected root is UnitTheoremV2. Receipt checks include the complete source
-list, exact specification and proof hashes, v3 format, allowed axioms,
-containment, empty taint and sorry lists, con-ron and exact artifact inspection.
-The pinned features remain capture_alpha, mir_ast and mir_semantics.
-The independent capture and verifier capture must agree byte for byte.
-The two live mutations must compile and fail proof checking with the original
-specification and proof. A changed instruction trace can itself break the
-proof. Replay and the projection witnesses independently detect value changes.
-
-The [inline proof](units/solver/Proof.lean) follows the five captured
-bodies through the unsupported, full, minimum and partial paths. It uses
-saturating arithmetic, derives both subtraction bounds, and returns the
-specified tag and fields with the original caller memory. BehaviorV2
-witnesses a finite returning execution. The claim also includes
-WellFormedV2. It makes no separate uniqueness or universal termination claim.
-The [bridge](units/solver/Bridge.lean) relates that exact Spec.solve to
-rustSolveVramPlan under the four KV encodings. The guarded solver passes
-static admission only. The original solver stops at checked_div on the pin.
-The 12 extra boundary cases in boundaries/ are separate from the 2,616 rows.
-They include all eight published inputs from the issue comment plus four
-additional cases. Mapping None to zero must change just one result, followed
-by a clean rebuild.
-The solver command checks equality of a handwritten model of the template
-with LeanSonic's generated model across all result fields and four KV modes.
-It checks the zero-price rule, maximal layer count and modeled byte bound,
-compares the original and guarded private functions on boundary inputs,
-and checks matching rustc solver body text. The called helper differs.
-The text comparison and model equality do not establish a compiler-level
-simulation of the full Rust functions. Deployment, allocator behavior and
-CUDA remain out of scope.
-
-The link command first checks the original failure. For diagnosis only,
-it then requests a second capture with max_fit_layers declared external
-using --assume-stub. The five other bodies must match the guarded capture.
-Lean checks signature compatibility and program equality after substituting
-the individually captured guarded helper. It rechecks helper behavior at
-body index 5 and proves that a call at the solver terminator in block 18
-returns to block 19 with the correct result in local 58. This assumes a
-live empty destination and valid inputs in locals 59–61. Reachability from
-the solver entry, behavior after block 19, and correspondence of checked_div
-to the guarded helper remain open. The diagnostic uses no stub for any
-unit receipt.
-
-## Experimental checked division
-
-Keep the original pin and ANNEAL_DIR unchanged. In a separate local clone,
-apply the recorded checked-div.patch to the pin and commit it. The script
-checks the binary diff digest, model digest and clean extension checkout.
-The patch changes the trusted model. This run is separate from the pin.
-With ext pointing to the clone and bins to its rebuilt release directory,
-run the following after the unit command above.
-
-```sh
 tc=$(dirname "$(dirname "$(command -v rustc)")")
 bins="$work/target/release"
 (cd "$ext" && CARGO_TARGET_DIR="$work/target" RUSTC="$tc/bin/rustc" \
   RUSTFLAGS="-Lnative=$tc/lib -C link-args=-Wl,-rpath,$tc/lib" \
   cargo build --locked --release -p anneal-rustc-capture -p cargo-anneal)
+VRAM_ANNEAL_EXTENSION="$ext" VRAM_ANNEAL_BIN="$bins" \
+  python3 scripts/check_vram_units.py "$sonic" "$work/strict" --jobs 4 --strict
+(cd "$work/strict" && sha256sum --quiet -c SHA256SUMS)
+python3 scripts/check_vram_solver.py "$sonic" "$work/model"
+(cd "$work/model" && sha256sum --quiet -c SHA256SUMS)
+```
+
+Expect exit 0, ten entries under `proofs` and `missing: []` in
+`strict/summary.json`. The `baseline` field still records the original
+pin's failure. Each receipt must have v3 status `selected_unit_verified`,
+the requested root, matching Rust inputs, exact Lean specification and
+proof hashes, a `Trusted.MirSemantics.UnitTheoremV2` proof, con-ron replay,
+containment, no taint, no sorry declarations, only the allowed foundations
+and exact artifact inspection. The experimental features are capture_alpha,
+mir_ast and mir_semantics. A separate capture must match the verifier's
+Captured.lean byte for byte. The two solver checks also compare the ordered
+body identities and reject stubs, external bodies and unsupported operations.
+
+### Proof scope
+
+The [original solver proof](units/live/Proof.lean) covers all six captured
+bodies from an arbitrary `ValidEntryArgsV2` query. Its [spec](units/live/Spec.lean)
+decodes all twelve ModelFootprint fields from the 96 bytes at the actual
+caller pointer. The proof follows KV support, KV size, output tier and
+plan_bytes. It establishes the block 18 call inputs from entry, executes
+the original max_fit_layers, handles the Option borrow and deallocation,
+and follows block 19 through normal return. Zero layer cost gives all L
+layers. Otherwise the count is min(L, (free − base) / price). The proof
+derives base ≤ free and count ≤ L on the paths using ordinary subtraction.
+Multiplication and addition retain 64-bit saturation.
+
+The [generated proof](units/solver/Proof.lean) follows its own five bodies.
+Both solvers cover unsupported KV, full placement including equality,
+insufficient memory and admission after choosing the output tier.
+HostPinned can have zero spilled layers. Both proofs check the result
+tag, every active field and unchanged caller memory. The budget functions
+use the cap and budget rules in Replay.lean with a strict fit inequality,
+a bool topology in the generated variant and checked enum tags in live.
+The driver in scripts/vram_proof.py uses concrete RunsV2 traces and
+evalStepV2_coreCall_contract_ok for the saturating operations.
+
+The [live](units/live/Bridge.lean) and [generated](units/solver/Bridge.lean)
+bridges connect each exact Spec.solve to LeanSonic's rustSolveVramPlan for
+all four KV modes. A separate [Lean client](units/live/Client.lean) imports
+the original receipt's proof and derives `Bridge.original` directly for
+the decoded caller input. These Lean checks are outside the receipts.
+WellFormedV2 covers fault freedom of reachable prefixes. BehaviorV2
+witnesses a finite normal return with the specified result. Uniqueness,
+termination of every execution, compiler correspondence, actual OOM
+freedom, CUDA and performance are outside this claim.
+
+### Concrete applications of the original proof
+
+The [witness check](units/live/Witness.lean) instantiates the original
+theorem with seven valid queries. Each points eight bytes into a caller
+allocation. The check derives the actual MIR return and unchanged memory
+for zero cost, partial placement, full equality, rejection, unsupported
+KV, saturation and one byte below saturation. A separate query with only
+95 bytes available for the footprint fails the entry condition. These
+examples are outside the ten receipts and the replay counts.
+
+```sh
+LEAN_PATH="$work/strict/bridges/live:$work/strict/units/live/solve_vram_plan/mir/lean-lib" \
+  "$tc/../lean/bin/lean" -M8192 examples/vram/units/live/Witness.lean
+```
+
+### Execution and negative tests
+
+The four Rust variants agree with Lean on 2,616 rows (2,612 synthetic
+and four from the saved snapshot). The model command separately compares
+the original and guarded layer counts on 20,241 inputs and checks the
+model's zero-price rule, maximality and byte bound. The 12 additional
+boundary cases include all eight published inputs and four extra cases.
+
+| Change | Rows with changed values | Input set |
+| --- | ---: | --- |
+| Allow equality in memory_plan_fits | 20 | 2,616 |
+| Deduct the unified reserve twice | 117 | 2,616 |
+| Decrement resident count | 272 | 2,616 |
+| Return zero layers on None | 1 | 12 |
+| Require strictly more than the full plan | 3 | 12 |
+
+Each clean rebuild must agree again. The extension run also requires all
+five mutated original functions to compile, capture and fail proof checking.
+A different instruction trace can break the proof, so the value differences
+are checked independently.
+
+### Original pin and separate diagnostics
+
+```sh
+unset VRAM_ANNEAL_EXTENSION VRAM_ANNEAL_BIN
+python3 scripts/check_vram_units.py "$sonic" "$work/units" --jobs 4
+(cd "$work/units" && sha256sum --quiet -c SHA256SUMS)
+python3 scripts/check_vram_link.py "$sonic" "$work/link"
+(cd "$work/link" && sha256sum --quiet -c SHA256SUMS)
 python3 scripts/check_vram_division.py "$sonic" "$work/units" "$ext" "$bins" "$work/division"
 (cd "$work/division" && sha256sum --quiet -c SHA256SUMS)
 python3 scripts/check_vram_live.py "$work/division" "$work/livecall"
 (cd "$work/livecall" && sha256sum --quiet -c SHA256SUMS)
 ```
 
-The extension handles usize checked division with an Option result.
-The direct quotient test distinguishes None, Some(0) and Some(MAX).
-The [original helper proof](units/LiveLayer.lean.in) includes the borrow,
-payload read, deallocation and caller memory restoration. Both unit proofs
-are additional diagnostics. The script rechecks the nine pinned proofs,
-requires identical captures for them and separately checks static admission
-of the original six-body solver with no stub. See summary.json for the
-missing solver receipt. The general symbolic evaluator remains unchanged.
+On the pin, the unit command expects nine receipts. Adding `--strict`
+writes the same report and exits 1 with only `live/solve_vram_plan`
+missing. The link experiment checks that failure, then uses a diagnostic
+stub and a guarded substitution to study the block 18 call. The guarded
+solver has static admission only. No unit receipt uses either workaround.
 
-The livecall command proves [layer_call](units/live/Call.lean) on that
-six-body capture. At the block 18 terminator the machine memory must equal
-entry memory, local 58 must be live and empty and locals 59–61 must hold
-the three bounded words. Block 19 receives the result in local 58. When
-price is nonzero, the new dead allocation remains in machine memory.
-Reachability of the input state and the subsequent return of the original
-solver are still open. This check has no independent solver receipt.
+The division experiment checks Option results for 1/0, 1/2 and MAX/1,
+the [original helper](units/LiveLayer.lean.in), the nine earlier receipts
+and static admission of the six original solver bodies. Its own report
+omits the whole solver run. The livecall experiment checks the conditional
+[layer_call](units/live/Call.lean) from block 18 to block 19. The strict
+ten-unit run above establishes those preconditions and the subsequent
+return independently. The two extra helper receipts and the conditional
+check are excluded from the ten.
 
 ## Reproduce the original three leaf receipts
 
@@ -231,9 +264,9 @@ This projection assumes valid typed, initialized 64-bit inputs, canonical
 It follows at most 32 blocks per path, ignores storage and move effects,
 and does not model faults, unwind or pointer behavior. It has no general
 soundness theorem relating it to MIR execution. Neither these proofs nor
-replay count as authenticated Anneal unit receipts. The original leaf runs and the V2 unit runs below include con-ron replay,
+replay count as authenticated Anneal unit receipts. The original leaf runs and the V2 unit runs above include con-ron replay,
 taint checks and exact artifact inspection.
-Strict mode checks the required set independently of the scheduled tasks.
-On this pin the live solver capture and all six planner receipts are missing.
+The historical check_vram.py --strict checks its own required set.
+That earlier run lacks the live solver capture and all six planner receipts.
 The reproduction guard still requires the known checked_div failure.
 Review both that guard and the proof requirements when changing Anneal.
