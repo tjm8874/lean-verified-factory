@@ -12,6 +12,20 @@
 
 ---
 
+## Codex Cloud で #16〜#20 を再現する
+
+作業ブランチ `codex/vram20-ops` の Factory ルートで、ネットワークを利用できるセットアップ時に `python3 scripts/setup_codex_cloud.py` を実行します。タスクでは次のコマンドをオフラインで実行できます。
+
+```sh
+out=$(mktemp -d)/verification
+python3 scripts/reproduce_codex_cloud.py --out "$out"
+cat "$out/report.json"
+```
+
+`--suite 20` を追加すると VRAM の両版だけを検査します。固定版は原版の `solve_vram_plan` だけが `checked_div` で取得できず、厳格検査が終了コード 1 で 9/10 となることを確認します。拡張版は 10/10 と終了コード 0 が必要です。拡張版は MIR 取得と Lean の実行意味論を含む信頼基盤が変わります。[必要な環境、固定リビジョン、証跡の照合手順](repro/codex-cloud/README.md) も参照してください。
+
+---
+
 ## 7 層アーキテクチャ（決定論的ツール優先・プロンプト最小化）
 
 | 層 | 目的 | 本プラグインの実装 |

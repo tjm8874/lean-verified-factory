@@ -12,6 +12,14 @@ A general-purpose Antigravity plugin and deterministic verification toolkit for 
 
 ## Linux verification results
 
+Follow the [Codex Cloud reproduction guide](repro/codex-cloud/README.md)
+to rebuild #16–#20 from pinned sources. Run `python3 scripts/setup_codex_cloud.py`
+with network access, then run the following command offline.
+
+```sh
+python3 scripts/reproduce_codex_cloud.py --out "$(mktemp -d)/verification"
+```
+
 | Run | Verified scope |
 | --- | --- |
 | [#16](https://github.com/tjm8874/lean-verified-factory/issues/16#issuecomment-7645777766) | Go add and fits, Rust add |

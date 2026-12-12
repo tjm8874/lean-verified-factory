@@ -1,5 +1,9 @@
 # VRAM admission at 64 bits (#20)
 
+For a clean installation, follow the [Codex Cloud setup](../../repro/codex-cloud/README.md)
+and select `--suite 20` to recheck the original pin and the extension offline.
+The manual steps below also work with an existing toolchain.
+
 Start with the Linux [roundtrip setup](../roundtrip/README.md) including a clean
 Anneal fa4cceef8c98c83f76a34fec744513439d46f5bb checkout in ANNEAL_DIR.
 Use Lean 4.36.0, Python 3.12 and the pinned x86_64-unknown-linux-gnu
@@ -26,10 +30,11 @@ original solver. Both runs use the same ten required units.
 
 Run from the Factory root with `sonic` pointing at that clean checkout.
 Keep `ANNEAL_DIR` and the installed distribution at the original pin.
-The separate local experiment used Anneal commit
-`333ea594b2be2b95ccbd22acf592ef60db92be93`. If using its saved
-`checked-div.patch`, apply and commit it in a clean clone of the pin.
-Set `ext` to that checkout. The harness checks the Git diff against
+Set `ext` to a clean checkout of the [experimental fork at 333ea59](https://github.com/tjm8874/anneal/commit/333ea594b2be2b95ccbd22acf592ef60db92be93).
+The setup script can also reconstruct this exact commit from the saved
+[patch](../../repro/codex-cloud/checked-div.patch) and
+[checksum](../../repro/codex-cloud/checked-div.patch.sha256).
+The harness checks the Git diff against
 SHA-256 `e59fe517d2ff115772af5a5e83dab4a2cc93106a668364040e025900b0639696`
 and checks each receipt against model manifest SHA-256
 `36b0b6caec835450d3b2a3c3356da9941bb03c473fd7ad9d45498777cbea7a2f`.
