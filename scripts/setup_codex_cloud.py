@@ -32,6 +32,10 @@ RUST = "f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1"
 TARGET = "x86_64-unknown-linux-gnu"
 GO2LEAN = "github.com/kitproj/go2lean"
 GO_SUM = "h1:4acdKvCBU49KLMgPV6nd/k01DrSaFFMLWAQ+BkvzCaQ="
+REIN_MODULES = {
+    "sqlite": ("v1.64.0", "6a88625bbbb68b6e93f486ee2a6b04e00126e683"),
+    "libc": ("v1.80.1", "612e8b0f2f1b1923d5c24c08bc233722500499cd"),
+}
 LIB = "model/.lake/build/lib/lean"
 CHECKOUTS = {"anneal": ANNEAL, "extension": EXT, "LeanSonic": SONIC, "LeanRein": REIN, "Factory": REVISIONS[20]}
 CACHE = Path(os.environ.get("FACTORY_CLOUD_HOME", Path.home() / ".cache/lean-verified-factory"))
@@ -181,6 +185,46 @@ def install_anneal(cache, archives, jobs):
         run(src, cache / "target/debug/cargo-anneal", "setup", "--local-archive", archive, env=env)
 
 
+def check_module(info, module, version, sums):
+    require(info["Path"] == module and info["Version"] == version
+            and f"{module} {version} {info['Sum']}" in sums
+            and f"{module} {version}/go.mod {info['GoModSum']}" in sums,
+            f"module does not match LeanRein/go.sum: {module}@{version}")
+
+
+def stage_leanrein_modules(cache, env):
+    """Prepare the two large Go modules from their pinned upstream Git tags."""
+    rein = cache / "LeanRein"
+    sums = set((rein / "go.sum").read_text().splitlines())
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        root = Path(tmp)
+        # Use the module ZIP implementation shipped in the hash-checked Go SDK.
+        helper = root / "helper"
+        shutil.copytree(cache / "go/src/cmd/vendor/golang.org/x/mod", helper)
+        (helper / "go.mod").write_text("module golang.org/x/mod\n\ngo 1.27.0\n")
+        zip_tool = root / "modzip"
+        run(helper, "go", "build", "-mod=readonly", "-o", zip_tool, DATA / "modzip.go",
+            env=dict(env, GOPROXY="off"))
+        proxy = root / "proxy"
+        for name, (version, revision) in REIN_MODULES.items():
+            module = "modernc.org/" + name
+            source = root / name
+            print(f"Staging {module}@{version} from GitLab", flush=True)
+            run(root, "git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--single-branch",
+                "--depth=1", "--branch", version, f"https://gitlab.com/cznic/{name}.git", source, env=env)
+            check_checkout(source, revision)
+            dest = proxy / module / "@v"
+            dest.mkdir(parents=True)
+            stamp = git(source, "show", "-s", "--format=%cI", revision)
+            (dest / (version + ".info")).write_text(json.dumps({"Version": version, "Time": stamp}))
+            shutil.copyfile(source / "go.mod", dest / (version + ".mod"))
+            run(root, zip_tool, module, version, source, revision, dest / (version + ".zip"), env=env)
+            data = run(rein, "go", "mod", "download", "-json", f"{module}@{version}",
+                       env=dict(env, GOPROXY=proxy.as_uri()), capture=True)
+            check_module(json.loads(data), module, version, sums)
+    check_checkout(rein, REIN)
+
+
 def install_go(cache, env):
     run(cache, "go", "install", GO2LEAN + "/cmd/go2lean@v0.5.0", env=env)
     require(GO_SUM in run(cache, "go", "version", "-m", cache / "bin/go2lean",
@@ -221,7 +265,7 @@ def ready(cache):
     return expected
 
 
-def setup(cache, jobs):
+def setup(cache, jobs, *, leanrein_gitlab=False):
     check_patch()
     if (cache / "ready.json").is_file():
         ready(cache)
@@ -250,6 +294,8 @@ def setup(cache, jobs):
         install_anneal(cache, archives, jobs)
     env = environment(cache, jobs)
     build_capture(cache / "extension", cache / "ext-target", toolchain(cache) / "rust", env, cli=True)
+    if leanrein_gitlab:
+        stage_leanrein_modules(cache, env)
     install_go(cache, env)
     ready_file = cache / "ready.tmp"
     ready_file.write_text(json.dumps(validate(cache), indent=2) + "\n")
@@ -260,6 +306,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=CACHE)
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--leanrein-gitlab", action="store_true",
+                        help="fetch LeanRein's SQLite and libc from their pinned GitLab tags")
     args = parser.parse_args()
     require(sys.version_info >= (3, 11) and platform.system() == "Linux" and platform.machine() == "x86_64"
             and platform.libc_ver()[0] == "glibc", "use Python 3.11+ on x86_64 Linux with glibc")
@@ -270,7 +318,7 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / "setup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        setup(cache, args.jobs)
+        setup(cache, args.jobs, leanrein_gitlab=args.leanrein_gitlab)
     print("Ready", cache / "ready.json")
 
 

@@ -14,7 +14,9 @@
 
 ## Codex Cloud で #16〜#20 を再現する
 
-作業ブランチ `codex/vram20-ops` の Factory ルートで、ネットワークを利用できるセットアップ時に `python3 scripts/setup_codex_cloud.py` を実行します。タスクでは次のコマンドをオフラインで実行できます。
+作業ブランチ `codex/vram20-ops` の Factory ルートで、ネットワークを利用できるセットアップ時に `python3 scripts/setup_codex_cloud.py --leanrein-gitlab` を実行します。#19 が使う SQLite と libc を公式 GitLab から固定コミットで取得し、LeanRein の `go.sum` と照合します。通常の Go モジュールプロキシで両方を取得できる場合はオプションを省略できます。
+
+キャッシュは既定のホームディレクトリ配下に置きます。タスクでは次のコマンドをオフラインで実行できます。
 
 ```sh
 out=$(mktemp -d)/verification

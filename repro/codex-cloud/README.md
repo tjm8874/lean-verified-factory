@@ -19,7 +19,7 @@ rustup, GPU, model weights or GitHub token.
    with network access, run
 
    ```sh
-   python3 scripts/setup_codex_cloud.py
+   python3 scripts/setup_codex_cloud.py --leanrein-gitlab
    ```
 
 2. During a task, even with Internet access disabled, run
@@ -44,16 +44,48 @@ In the task phase use the same directory. This leaves the main checkout intact.
 git clone --branch codex/vram20-ops --single-branch \
   https://github.com/tjm8874/lean-verified-factory.git "$HOME/factory-repro"
 cd "$HOME/factory-repro"
-python3 scripts/setup_codex_cloud.py
+python3 scripts/setup_codex_cloud.py --leanrein-gitlab
 ```
 
 Both drivers use `$HOME/.cache/lean-verified-factory`. To choose another
 persistent, dedicated directory, set `FACTORY_CLOUD_HOME` in both phases
-or pass the same absolute `--cache` argument twice. Keep the path fixed
-because native binaries use it to find their runtime libraries. A repeat
+or pass the same absolute `--cache` argument twice. Use a private home
+directory for the cache. Anneal can reject a cache under a world-writable
+parent such as `/tmp`. A temporary `--out` directory is fine. Keep the cache
+path fixed because native binaries use it to find their runtime libraries. A repeat
 setup validates the cached checkout revisions, patch and executable hashes.
 Use a new cache if they differ. Each driver defaults to `--jobs 2` and
 accepts 1–4. The historical drivers for #16–#19 retain their own parallelism.
+
+### Downloading LeanRein dependencies
+
+Without the flag, setup uses the configured Go module proxy. In the tested
+Cloud environment the proxy redirected the SQLite archive to
+`storage.googleapis.com` and the HTTPS connection returned 403. If this
+happens, rerun setup with `--leanrein-gitlab` in the same cache. This option
+requires HTTPS access to `gitlab.com`. It uses the following upstream tags
+for the two large modules needed by the #19 Store tests.
+
+| Module | Tag | Required Git commit |
+| --- | --- | --- |
+| `modernc.org/sqlite` | `v1.64.0` | [`6a88625bbbb68b6e93f486ee2a6b04e00126e683`](https://gitlab.com/cznic/sqlite/-/commit/6a88625bbbb68b6e93f486ee2a6b04e00126e683) |
+| `modernc.org/libc` | `v1.80.1` | [`612e8b0f2f1b1923d5c24c08bc233722500499cd`](https://gitlab.com/cznic/libc/-/commit/612e8b0f2f1b1923d5c24c08bc233722500499cd) |
+
+Setup checks each commit, then [builds Go module archives](modzip.go)
+using `golang.org/x/mod/zip` shipped in the SHA-256-checked Go SDK.
+It feeds them to `go mod download` through a temporary file proxy and
+checks each module and its `go.mod` against the pinned LeanRein `go.sum`.
+Other modules still use the configured Go proxy. This changes only how
+dependencies are fetched. Both Anneal models and the proof checks stay the same.
+
+To run the optional Factory unit tests after setup, put the pinned Go SDK
+first on the search path. The Cloud image may have a placeholder `go`.
+
+```sh
+cache=${FACTORY_CLOUD_HOME:-$HOME/.cache/lean-verified-factory}
+PATH="$cache/go/bin:$PATH" GOENV=off GOTOOLCHAIN=local \
+  python3 -m unittest discover -s tests -v
+```
 
 ## Run just the VRAM checks
 
@@ -149,8 +181,10 @@ binary correspondence claim. No downstream checkout is edited.
 
 Setup uses HTTPS Git fetches from github.com, release assets from GitHub,
 the hosts in `downloads.lock`, go.dev and dl.google.com, Go's module and
-checksum services (proxy.golang.org, sum.golang.org, storage.googleapis.com)
-and Cargo's registry (index.crates.io and static.crates.io). Permit redirects
+checksum services (proxy.golang.org, sum.golang.org and any required redirects)
+and Cargo's registry (index.crates.io and static.crates.io).
+The [LeanRein download option](#downloading-leanrein-dependencies)
+uses gitlab.com for SQLite and libc. Permit redirects
 to GitHub release asset storage. The verification process uses the cached Git
 objects with `git archive`, `GOPROXY=off` and `CARGO_NET_OFFLINE=true`.
 

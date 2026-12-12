@@ -13,8 +13,10 @@ A general-purpose Antigravity plugin and deterministic verification toolkit for 
 ## Linux verification results
 
 Follow the [Codex Cloud reproduction guide](repro/codex-cloud/README.md)
-to rebuild #16–#20 from pinned sources. Run `python3 scripts/setup_codex_cloud.py`
-with network access, then run the following command offline.
+to rebuild #16–#20 from pinned sources. With network access, run
+`python3 scripts/setup_codex_cloud.py --leanrein-gitlab` to obtain SQLite
+and libc from their pinned upstream Git tags. Omit the flag if your Go
+module proxy serves both downloads. Then run the following command offline.
 
 ```sh
 python3 scripts/reproduce_codex_cloud.py --out "$(mktemp -d)/verification"

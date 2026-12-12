@@ -92,6 +92,29 @@ class MatrixTests(unittest.TestCase):
 
 
 class SetupTests(unittest.TestCase):
+    def test_leanrein_module_must_match_both_go_sums(self):
+        module = "modernc.org/sqlite"
+        version = "v1.64.0"
+        sums = {f"{module} {version} h1:source", f"{module} {version}/go.mod h1:metadata"}
+        info = {"Path": module, "Version": version, "Sum": "h1:source", "GoModSum": "h1:metadata"}
+        setup.check_module(info, module, version, sums)
+        for field in info:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "go.sum"):
+                setup.check_module(info | {field: "changed"}, module, version, sums)
+        with self.assertRaisesRegex(ValueError, "go.sum"):
+            setup.check_module(info, module, version, set())
+
+    def test_changed_gitlab_tag_stops_before_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "go/src/cmd/vendor/golang.org/x/mod").mkdir(parents=True)
+            (cache / "LeanRein").mkdir()
+            (cache / "LeanRein/go.sum").touch()
+            with patch.object(setup, "run") as run, patch.object(setup, "git", return_value="other"):
+                with self.assertRaisesRegex(ValueError, "changed checkout"):
+                    setup.stage_leanrein_modules(cache, {})
+                self.assertEqual([args.args[1] for args in run.call_args_list], ["go", "git"])
+
     def test_check_both_archives_before_extraction(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(archives, "DATA", Path(tmp)):
             saved, work = Path(tmp), Path(tmp) / "work"
