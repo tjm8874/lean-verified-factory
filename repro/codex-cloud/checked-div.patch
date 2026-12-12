@@ -1,0 +1,215 @@
+diff --git a/theory/Anneal/MirSymExec/V2/Exec/OpsAndCoreCalls.lean b/theory/Anneal/MirSymExec/V2/Exec/OpsAndCoreCalls.lean
+index b955387..9bd30b7 100644
+--- a/theory/Anneal/MirSymExec/V2/Exec/OpsAndCoreCalls.lean
++++ b/theory/Anneal/MirSymExec/V2/Exec/OpsAndCoreCalls.lean
+@@ -382,6 +382,7 @@ matching `projectValFieldV2`. -/
+   | .sliceAsPtr _ | .sliceAsMutPtr _
+   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
+   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
++  | .usizeCheckedDiv
+   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
+   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
+   | .numSaturatingMul _ _ | .numWrappingShl _ _
+diff --git a/theory/Anneal/MirSymExec/V2/Soundness/CoreCalls.lean b/theory/Anneal/MirSymExec/V2/Soundness/CoreCalls.lean
+index f552dbb..b5e76fe 100644
+--- a/theory/Anneal/MirSymExec/V2/Soundness/CoreCalls.lean
++++ b/theory/Anneal/MirSymExec/V2/Soundness/CoreCalls.lean
+@@ -61,6 +61,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
+   | .numIsMultipleOf _ _ => false
+   | .numNextMultipleOf _ _ => false
+   | .numDivCeil _ _ => false
++  | .usizeCheckedDiv => false
+   | .numCheckedAdd _ _ => false
+   | .numCheckedMul _ _ => false
+   | .numCheckedSub _ _ => false
+@@ -661,6 +662,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
+   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
+   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
++  | usizeCheckedDiv
+   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
+   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
+   | numSaturatingMul _ _ | numWrappingShl _ _
+diff --git a/trusted/lean/Trusted/Concurrency.lean b/trusted/lean/Trusted/Concurrency.lean
+index f00680e..008d88c 100644
+--- a/trusted/lean/Trusted/Concurrency.lean
++++ b/trusted/lean/Trusted/Concurrency.lean
+@@ -1068,6 +1068,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
+   | .atomicAsPtr _, _ | .spinLoop, _
+   | .defaultVal _, _ | .unitPartialEq _, _ | .scalarClone _, _
+   | .numIsMultipleOf _ _, _ | .numNextMultipleOf _ _, _ | .numDivCeil _ _, _
++  | .usizeCheckedDiv, _
+   | .numCheckedAdd _ _, _ | .numCheckedMul _ _, _ | .numCheckedSub _ _, _
+   | .numCheckedShl _ _, _ | .numSaturatingAdd _ _, _ | .numSaturatingSub _ _, _
+   | .numSaturatingMul _ _, _ | .numWrappingShl _ _, _ | .numWrappingShr _ _, _
+diff --git a/trusted/lean/Trusted/MirAst/Terminators.lean b/trusted/lean/Trusted/MirAst/Terminators.lean
+index 7728fed..1b9cb95 100644
+--- a/trusted/lean/Trusted/MirAst/Terminators.lean
++++ b/trusted/lean/Trusted/MirAst/Terminators.lean
+@@ -348,6 +348,7 @@ inductive CoreCallOp where
+   | numIsMultipleOf (width : IntWidth) (signed : Bool)
+   | numNextMultipleOf (width : IntWidth) (signed : Bool)
+   | numDivCeil (width : IntWidth) (signed : Bool)
++  | usizeCheckedDiv
+   | numCheckedAdd (width : IntWidth) (signed : Bool)
+   | numCheckedMul (width : IntWidth) (signed : Bool)
+   | numCheckedSub (width : IntWidth) (signed : Bool)
+diff --git a/trusted/lean/Trusted/MirSemantics/Boundary.lean b/trusted/lean/Trusted/MirSemantics/Boundary.lean
+index 582b07f..ce81c08 100644
+--- a/trusted/lean/Trusted/MirSemantics/Boundary.lean
++++ b/trusted/lean/Trusted/MirSemantics/Boundary.lean
+@@ -725,6 +725,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
+   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
+   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
+   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
++  | .usizeCheckedDiv
+   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
+   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
+   | .numSaturatingMul _ _ | .numWrappingShl _ _
+diff --git a/trusted/lean/Trusted/MirSemantics/CoreContracts.lean b/trusted/lean/Trusted/MirSemantics/CoreContracts.lean
+index d1e841f..f2ade99 100644
+--- a/trusted/lean/Trusted/MirSemantics/CoreContracts.lean
++++ b/trusted/lean/Trusted/MirSemantics/CoreContracts.lean
+@@ -1068,6 +1068,22 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
+         let d := Nat.div l r
+         let res := if Nat.blt 0 (Nat.mod l r) then d + 1 else d
+         .ok (.scalar ⟨w, false, truncateBits w (BitVec.ofNat 128 res)⟩, m)
++  -- Rust library/core/src/num/uint_macros.rs at
++  -- https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/uint_macros.rs
++  -- checks "if intrinsics::unlikely(rhs == 0)" before unsigned division.
++  -- The zero branch returns None, distinct from a successful zero quotient.
++  | .usizeCheckedDiv,
++      [(.int .isize false, .scalar ⟨.isize, false, lhs⟩),
++       (.int .isize false, .scalar ⟨.isize, false, rhs⟩)] =>
++    if !MirTy.beq dstTy (.option (.int .isize false)) then
++      .error .unsupported
++    else
++      let a := (truncateBits .isize lhs).toNat
++      let b := (truncateBits .isize rhs).toNat
++      if Nat.beq b 0 then .ok (.optionVal none, m)
++      else
++        let q := ScalarVal.mk .isize false (BitVec.ofNat 128 (Nat.div a b))
++        .ok (.optionVal (some (.scalar q)), m)
+   | .numCheckedAdd w s,
+       [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+     if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) || !(s == rs) ||
+diff --git a/trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean b/trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean
+index 3d70985..12465e2 100644
+--- a/trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean
++++ b/trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean
+@@ -1177,7 +1177,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
+     | .error k => .fault k
+   | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _
+   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
+-  | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
++  | .numDivCeil _ _ | .usizeCheckedDiv
++  | .numCheckedAdd _ _ | .numCheckedMul _ _
+   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
+   | .numSaturatingSub _ _ | .numSaturatingMul _ _
+   | .numWrappingShl _ _ | .numWrappingShr _ _
+@@ -1395,6 +1396,7 @@ writes memory through pointer arguments and introduces no unmodeled heap
+ allocations under `MirProfileV3Tb`. -/
+ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
+   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
++  | .usizeCheckedDiv
+   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
+   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
+   | .numSaturatingMul _ _ | .numWrappingShl _ _
+diff --git a/trusted/rustc-capture/src/extract/calls/core_ops.rs b/trusted/rustc-capture/src/extract/calls/core_ops.rs
+index 63e3061..24f9728 100644
+--- a/trusted/rustc-capture/src/extract/calls/core_ops.rs
++++ b/trusted/rustc-capture/src/extract/calls/core_ops.rs
+@@ -469,6 +469,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
+             "is_multiple_of" if !ity.signed => Ok(ir::CoreCallOp::NumIsMultipleOf(ity)),
+             "next_multiple_of" if !ity.signed => Ok(ir::CoreCallOp::NumNextMultipleOf(ity)),
+             "div_ceil" if !ity.signed => Ok(ir::CoreCallOp::NumDivCeil(ity)),
++            "checked_div" if ity == usize_int => Ok(ir::CoreCallOp::UsizeCheckedDiv),
+             "checked_add" => Ok(ir::CoreCallOp::NumCheckedAdd(ity)),
+             "checked_mul" => Ok(ir::CoreCallOp::NumCheckedMul(ity)),
+             "checked_sub" => Ok(ir::CoreCallOp::NumCheckedSub(ity)),
+diff --git a/trusted/rustc-capture/src/ir/body.rs b/trusted/rustc-capture/src/ir/body.rs
+index baf77af..d383b87 100644
+--- a/trusted/rustc-capture/src/ir/body.rs
++++ b/trusted/rustc-capture/src/ir/body.rs
+@@ -2723,6 +2723,10 @@ impl Body {
+                         ) if *l_ty == Ty::Int(*ity)
+                             && *r_ty == Ty::Int(*ity)
+                             && dst_ty == Ty::Option { elem: Box::new(Ty::Int(*ity)) } => {}
++                        (CoreCallOp::UsizeCheckedDiv, [l_ty, r_ty])
++                            if *l_ty == usize_ty
++                                && *r_ty == usize_ty
++                                && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
+                         (CoreCallOp::NumCheckedShl(ity), [l_ty, r_ty])
+                             if *l_ty == Ty::Int(*ity)
+                                 && *r_ty
+@@ -4433,6 +4437,7 @@ impl Body {
+                         | CoreCallOp::NumIsMultipleOf(_)
+                         | CoreCallOp::NumNextMultipleOf(_)
+                         | CoreCallOp::NumDivCeil(_)
++                        | CoreCallOp::UsizeCheckedDiv
+                         | CoreCallOp::NumCheckedAdd(_)
+                         | CoreCallOp::NumCheckedMul(_)
+                         | CoreCallOp::NumCheckedSub(_)
+diff --git a/trusted/rustc-capture/src/ir/terminators.rs b/trusted/rustc-capture/src/ir/terminators.rs
+index eab7524..c7861ab 100644
+--- a/trusted/rustc-capture/src/ir/terminators.rs
++++ b/trusted/rustc-capture/src/ir/terminators.rs
+@@ -161,6 +161,7 @@ pub enum CoreCallOp {
+     NumIsMultipleOf(IntTy),
+     NumNextMultipleOf(IntTy),
+     NumDivCeil(IntTy),
++    UsizeCheckedDiv,
+     NumCheckedAdd(IntTy),
+     NumCheckedMul(IntTy),
+     NumCheckedSub(IntTy),
+@@ -996,6 +997,7 @@ impl Terminator {
+                     | CoreCallOp::NumIsMultipleOf(_)
+                     | CoreCallOp::NumNextMultipleOf(_)
+                     | CoreCallOp::NumDivCeil(_)
++                    | CoreCallOp::UsizeCheckedDiv
+                     | CoreCallOp::NumCheckedAdd(_)
+                     | CoreCallOp::NumCheckedMul(_)
+                     | CoreCallOp::NumCheckedSub(_)
+diff --git a/trusted/rustc-capture/src/ir/tests/profile_v2.rs b/trusted/rustc-capture/src/ir/tests/profile_v2.rs
+index 1df195c..b65d8c7 100644
+--- a/trusted/rustc-capture/src/ir/tests/profile_v2.rs
++++ b/trusted/rustc-capture/src/ir/tests/profile_v2.rs
+@@ -1158,6 +1158,26 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
+         assert!(err.contains("invalid CoreCall"), "{label}: {err}");
+     }
+ 
++    // The dedicated division contract is only for unsigned pointer width.
++    let option_word = Ty::Option { elem: Box::new(usize_ty.clone()) };
++    let check_div = |dst, lhs, rhs| {
++        check_core_call(
++            vec![dst, lhs, rhs],
++            2,
++            CoreCallOp::UsizeCheckedDiv,
++            vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
++        )
++    };
++    assert!(check_div(option_word.clone(), usize_ty.clone(), usize_ty.clone()).is_ok());
++    for (dst, lhs, rhs) in [
++        (usize_ty.clone(), usize_ty.clone(), usize_ty.clone()),
++        (Ty::Option { elem: Box::new(u8_ty.clone()) }, usize_ty.clone(), usize_ty.clone()),
++        (option_word.clone(), u8_ty.clone(), usize_ty.clone()),
++        (option_word.clone(), usize_ty.clone(), u8_ty.clone()),
++    ] {
++        assert!(check_div(dst, lhs, rhs).unwrap_err().contains("invalid CoreCall"));
++    }
++
+     // `CoreCallOp::{NumCheckedAdd, NumCheckedMul, NumCheckedSub}` admit
+     // `Option<T>` results over matching operands only.
+     let u8_ity = IntTy {
+diff --git a/trusted/rustc-capture/src/lean.rs b/trusted/rustc-capture/src/lean.rs
+index d614e34..d08cb0c 100644
+--- a/trusted/rustc-capture/src/lean.rs
++++ b/trusted/rustc-capture/src/lean.rs
+@@ -915,6 +915,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
+             ity.width.lean_name(),
+             ity.signed
+         ),
++        CoreCallOp::UsizeCheckedDiv => "Trusted.MirAst.CoreCallOp.usizeCheckedDiv".into(),
+         CoreCallOp::NumCheckedAdd(ity) => format!(
+             "(Trusted.MirAst.CoreCallOp.numCheckedAdd Trusted.MirAst.IntWidth.{} {})",
+             ity.width.lean_name(),
