@@ -104,6 +104,8 @@ bins="$work/target/release"
   cargo build --locked --release -p anneal-rustc-capture -p cargo-anneal)
 python3 scripts/check_vram_division.py "$sonic" "$work/units" "$ext" "$bins" "$work/division"
 (cd "$work/division" && sha256sum --quiet -c SHA256SUMS)
+python3 scripts/check_vram_live.py "$work/division" "$work/livecall"
+(cd "$work/livecall" && sha256sum --quiet -c SHA256SUMS)
 ```
 
 The extension handles usize checked division with an Option result.
@@ -114,6 +116,14 @@ are additional diagnostics. The script rechecks the nine pinned proofs,
 requires identical captures for them and separately checks static admission
 of the original six-body solver with no stub. See summary.json for the
 missing solver receipt. The general symbolic evaluator remains unchanged.
+
+The livecall command proves [layer_call](units/live/Call.lean) on that
+six-body capture. At the block 18 terminator the machine memory must equal
+entry memory, local 58 must be live and empty and locals 59–61 must hold
+the three bounded words. Block 19 receives the result in local 58. When
+price is nonzero, the new dead allocation remains in machine memory.
+Reachability of the input state and the subsequent return of the original
+solver are still open. This check has no independent solver receipt.
 
 ## Reproduce the original three leaf receipts
 
