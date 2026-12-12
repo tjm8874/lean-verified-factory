@@ -1,0 +1,2 @@
+theorem shape : project program 0 = some (branch (arg 6) (tandem add)
+    (unified (arg 4) (arg 5) fun a b => lt (add (add (arg 2) (arg 3)) b) a)) := by rfl

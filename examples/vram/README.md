@@ -76,3 +76,43 @@ proxy, no FLIST. The fit query asks for full device placement with zero host
 need and reserve. The solver receives raw free VRAM and applies reserve once.
 These are modeling choices. This does not measure allocator overhead,
 establish OOM freedom or validate CUDA, performance or distributed binaries.
+
+## Follow-up experiments
+
+Use the same pinned environment and new output directories for each run.
+
+```sh
+python3 scripts/check_vram_ops.py "$sonic" "$work/ops" --planner
+(cd "$work/ops" && sha256sum --quiet -c SHA256SUMS)
+python3 scripts/check_vram.py "$sonic" "$work/strict" --strict
+# expected exit 1 on the pin, after saving missing.capture and missing.proof
+```
+
+Omit `--planner` for the five small probes alone. The division examples
+preserve the two different zero cases. The extracted helper keeps its
+original body with an allow(dead_code) attribute for isolated compilation.
+Support.lean checks admission by the pinned V2 predicate. Core.lean proves
+the three unsigned saturating contracts directly in Anneal's
+`execCoreContractOpInfallible` for arbitrary memory and 64-bit inputs.
+See each `Check.lean` and `proof.log` for the statement and axiom list.
+
+Projection.lean reads the actual Captured.program in Lean. The kernel
+checks the reduced expression against the per-side shape by definitional
+equality, then checks the shared Budget or Fits theorem using the cap and
+budget definitions copied from Replay.lean. Inputs to exact_fits include
+bounds on the two needs. Both topologies and both budget fields are covered.
+The included Anneal Lean is 4.35.0, separate from the 4.36.0 replay tool.
+The two mutant captures must typecheck, fail the original shape check and
+give a different value at a concrete input in Witness.lean.
+
+This projection assumes valid typed, initialized 64-bit inputs, canonical
+0/1 tags and the observed two-argument calls and pair representation.
+It follows at most 32 blocks per path, ignores storage and move effects,
+and does not model faults, unwind or pointer behavior. It has no general
+soundness theorem relating it to MIR execution. Neither these proofs nor
+replay count as authenticated Anneal unit receipts. Only the original
+leaf runs have con-ron replay, taint checks and exact artifact inspection.
+Strict mode checks the required set independently of the scheduled tasks.
+On this pin the live solver capture and all six planner receipts are missing.
+The reproduction guard still requires the known checked_div failure.
+Review both that guard and the proof requirements when changing Anneal.

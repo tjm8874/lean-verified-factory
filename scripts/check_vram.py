@@ -211,10 +211,25 @@ def replay(out):
                 measured=expected[len(synthetic):], mutations=failures)
 
 
+# Keep policy independent of the loops that schedule verification.
+REQUIRED_LEAVES = {"room", "strict", "within"}
+REQUIRED_PLANNERS = {side + "/" + fn for side in ("gen", "live")
+                     for fn in ("effective_memory_budget", "memory_plan_fits", "solve_vram_plan")}
+
+
+def missing_evidence(captures, proofs):
+    captured = {k for k, v in captures.items() if v == [0, "captured", []]}
+    verified = {k for k, v in proofs.items() if v == "selected_unit_verified"}
+    return {"capture": sorted(REQUIRED_PLANNERS - captured),
+            "proof": sorted((REQUIRED_PLANNERS | REQUIRED_LEAVES) - verified)}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("repo", type=Path)
     p.add_argument("out", type=Path)
+    p.add_argument("--strict", action="store_true",
+                   help="require verified units for all three leaves and both versions of all planners")
     args = p.parse_args()
     out = args.out.resolve()
     out.mkdir()
@@ -223,12 +238,17 @@ def main():
     captures = prepare(out, args.repo.resolve())
     result = dict(captures=captures, execution=replay(out), proofs=prove(out / "gen"),
                   scope="partial: no whole planner MIR proofs")
+    missing = missing_evidence(captures, result["proofs"])
+    if args.strict:
+        result["missing"] = missing
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     with (out / "SHA256SUMS").open("x") as log:
         for file in sorted(out.rglob("*")):
             if file.is_file() and file.name != "SHA256SUMS":
                 print(sha(file), " ", file.relative_to(out), sep="", file=log)
     print(result, sha(out / "SHA256SUMS"))
+    if args.strict and any(missing.values()):
+        raise SystemExit("incomplete VRAM evidence, see summary.json")
 
 
 if __name__ == "__main__":

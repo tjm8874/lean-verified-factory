@@ -1,0 +1,4 @@
+theorem first : project program 0 = some (branch (arg 4) (sub (arg 0) (arg 2))
+    (unified (arg 2) (arg 3) sub)) := by rfl
+theorem second : project program 1 = some (branch (arg 4) (sub (arg 1) (arg 3))
+    (unified (arg 2) (arg 3) sub)) := by rfl

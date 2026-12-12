@@ -84,9 +84,10 @@ Missing tools or rejected evidence fail the Linux command.
 [The Linux report in #15](https://github.com/tjm8874/lean-verified-factory/issues/15)
 records a qualified proof of add, rejection of subtraction at proof audit,
 and successful evidence inspection with a server-local adjustment to the
-original receipt policy. It covers the reported run only. The factory
-reimplementation of that adjustment requires a fresh Linux run. No claim
-extends to fits, any caller, the whole crate or a distributed binary.
+original receipt policy. It covers the reported run only. The subsequent [#16 run](https://github.com/tjm8874/lean-verified-factory/issues/16#issuecomment-7645777766)
+reproduced the adjustment on Linux. [#17](https://github.com/tjm8874/lean-verified-factory/issues/17#issuecomment-7645902058)
+verified add, fits and remaining separately. Calls, the whole crate and
+distributed binaries remain outside those selected-unit proofs.
 
 The comparison and branch proofs use `symRunPaths_sound` over the captured
 body. The proof accounts for every valid argument pair and every symbolic

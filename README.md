@@ -10,6 +10,16 @@ A general-purpose Antigravity plugin and deterministic verification toolkit for 
 
 ---
 
+## Linux verification results
+
+| Run | Verified scope |
+| --- | --- |
+| [#16](https://github.com/tjm8874/lean-verified-factory/issues/16#issuecomment-7645777766) | Go add and fits, Rust add |
+| [#17](https://github.com/tjm8874/lean-verified-factory/issues/17#issuecomment-7645902058) | Separate add, fits and remaining proofs in both languages |
+| [#18](https://github.com/tjm8874/lean-verified-factory/issues/18#issuecomment-7646045717) | Reservation predicates, composed Go step and 1,280 comparisons per language |
+| [#19](https://github.com/tjm8874/lean-verified-factory/issues/19#issuecomment-7646115609) | LeanRein generated and downstream Go budget and authorization functions |
+| [#20](examples/vram/README.md) | Partial. Three generated Rust leaf receipts, 2,616 replay rows and separate Lean checks of budget expressions |
+
 ## Core Philosophy: Deterministic Code First, Agent Judgment Last
 
 Instead of relying on verbose prompts or vague "software factory" buzzwords, this plugin pushes every enforceable rule into **zero-token deterministic code** and reserves agent judgment strictly for architecture, clean-room synthesis, and debugging:

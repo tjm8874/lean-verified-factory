@@ -1,0 +1,2 @@
+theorem shape : project program 0 = some (branch (arg 6) (tandem sat)
+    (lt (sat (sat (arg 2) (arg 3)) (hi (arg 4) (arg 5))) (lo (arg 0) (arg 1)))) := by rfl
