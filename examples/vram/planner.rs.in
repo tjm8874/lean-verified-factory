@@ -1,0 +1,45 @@
+#[path="lib.rs"] mod leaf;
+use leaf::*;
+
+fn sat(a: usize, b: usize) -> usize {
+    usize::MAX - room(b, usize::MAX - a)
+}
+pub fn effective_memory_budget(v: usize, h: usize, r: usize, s: usize, unified: bool) -> (usize, usize) {
+    if unified {
+        let x = room(r.max(s), v.min(h));
+        (x, x)
+    } else {
+        (room(r, v), room(s, h))
+    }
+}
+pub fn memory_plan_fits(v: usize, h: usize, x: usize, y: usize, r: usize, s: usize, unified: bool) -> bool {
+    if unified {
+        strict(sat(sat(x, y), r.max(s)), v.min(h))
+    } else {
+        strict(sat(x, r), v) && strict(sat(y, s), h)
+    }
+}
+pub enum Result {
+    Plan(usize, usize, usize, usize, usize),
+    Reject(usize, usize),
+    Unsupported(usize),
+}
+pub fn solve_vram_plan(free: usize, fixed: usize, layers: usize, price: usize, head: usize,
+    proxy: usize, fp16: usize, int8: usize, nvfp4: usize, basin: usize, scratch: usize,
+    reserve: usize, flist: bool, ctx: usize, seq: usize, mode: usize) -> Result {
+    let rate = match mode { 0 => fp16, 1 => int8, 2 => nvfp4, _ => basin };
+    if rate == 0 && (mode == 3 || (ctx != 0 && seq != 0)) {
+        return Result::Unsupported(mode);
+    }
+    let units = if mode == 3 { seq } else { ctx.saturating_mul(seq) };
+    let base = sat(sat(fixed, units.saturating_mul(rate)), sat(scratch, reserve));
+    let full = sat(sat(base, head), layers.saturating_mul(price));
+    if within(full, free) {
+        return Result::Plan(layers, 0, 0, mode, full);
+    }
+    let host = !flist && strict(proxy, head);
+    let floor = sat(base, if host { proxy } else { head });
+    if strict(free, floor) { return Result::Reject(floor, free); }
+    let k = if price == 0 { layers } else { layers.min(room(floor, free) / price) };
+    Result::Plan(k, layers - k, host as usize, mode, sat(floor, k.saturating_mul(price)))
+}
