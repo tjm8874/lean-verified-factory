@@ -3,6 +3,8 @@ noncomputable def zero : SymVal := .conc (word (BitVec.ofNat 128 0))
 noncomputable def answer (x y : BitVec 128) : Val :=
   word (truncateBits .i32 (bvOfInt 128 (cond (decide (num x ≤ num y)) (num y - num x) 0)))
 
+-- Allow negative runs to reduce both symbolic branches before reporting a mismatch.
+set_option maxHeartbeats 1500000 in
 theorem verify : Expected.claim := by
   have h := finish [(test, diff), (.not test, zero)] rfl answer (by
     intro x y hx hy p mem pc

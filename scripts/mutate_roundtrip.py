@@ -33,7 +33,9 @@ def mutate(name, old, new, src, out, checkout):
                              "--artifacts", case / "mir"], cwd=checkout, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (case / "verify.log").write_text(result.stdout)
-    require(result.returncode == 1 and "proof_failed in phase `audit`" in result.stdout,
+    require(result.returncode == 1 and "timeout" not in result.stdout.lower()
+            and "Application type mismatch" in result.stdout and "symRunPaths" in result.stdout
+            and "proof_failed in phase `audit`" in result.stdout,
             "expected proof failure, see " + str(case))
     print(name, "audit proof_failed, exit 1")
 
