@@ -10,6 +10,7 @@ from pathlib import Path
 
 from check_roundtrip import anneal, require, run, sha, write_request
 from check_vram import EX, capture, native, prepare, replay
+from vram_boundaries import boundaries
 from vram_proof import UNITS, planner, single
 
 BUDGET = "effective_memory_budget"
@@ -22,6 +23,7 @@ REQUIRED = {f"{side}/{fn}" for side in ("inline", "live") for fn in (BUDGET, FIT
 
 # Keep the expected proof set independent of the verification schedule.
 EXPECTED = {
+    "inline/solve_vram_plan",
     "inline/effective_memory_budget",
     "inline/memory_plan_fits",
     "live/effective_memory_budget",
@@ -126,6 +128,9 @@ set_option maxRecDepth 8000
         )
         (path / "Admission.lean").write_text(source)
         (path / "admission.log").write_text(run(path, pin / "lean/bin/lean", "Admission.lean", env=env))
+        if side == "inline":
+            for module in ("Spec.lean", "Proof.lean"):
+                shutil.copy(UNITS / "solver" / module, unit)
     elif fn in (BUDGET, FITS):
         body = manifest["program"]["bodies"][0]
         planner(unit, body, side == "inline", fn == FITS)
@@ -208,6 +213,7 @@ def main():
     baseline = prepare(out, a.repo.resolve())
     execution = replay(out)
     rows = variants(out)
+    additional = boundaries(out)
     jobs = {}
     captures = {}
     for side, functions in [
@@ -220,7 +226,7 @@ def main():
             key = side + "/" + fn
             job = stage(out, side, fn)
             captures[key] = "typed"
-            if fn != SOLVER:
+            if fn != SOLVER or side == "inline":
                 jobs[key] = job
     captures["live/" + SOLVER] = baseline["live/" + SOLVER][1]
     require(
@@ -240,7 +246,7 @@ def main():
         )
     missing = missing_units(captures, proofs)
     result = {
-        "scope": "partial: no whole solver receipts",
+        "scope": "partial: generated solver verified, live solver missing",
         "baseline": baseline,
         "captures": captures,
         "proofs": proofs,
@@ -248,6 +254,7 @@ def main():
         "static_admission": ["inline/" + SOLVER, "guarded/" + SOLVER],
         "execution": execution,
         "variant_rows_per_build": rows,
+        "additional": additional,
         "negative": negatives,
     }
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")

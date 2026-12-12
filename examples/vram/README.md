@@ -21,15 +21,15 @@ python3 scripts/check_vram_link.py "$sonic" "$work/link"
 (cd "$work/model" && sha256sum --quiet -c SHA256SUMS)
 ```
 
-The unit command expects eight fresh Profile v2 selected-unit proofs.
+The unit command expects nine fresh Profile v2 selected-unit proofs.
 Adding `--strict` also requires both whole solver proofs and exits 1 on
-this pin after writing summary.json. The original reproduction and
+this pin after writing summary.json with only live/solve_vram_plan missing. The original reproduction and
 projection experiments below remain separate.
 
 | Directory under units/ | Proved scope |
 | --- | --- |
 | live | Unmodified LeanSonic effective_memory_budget and memory_plan_fits |
-| inline | Both functions emitted by Emit.lean using [the alternate budget template](units/inline.rs.in) |
+| inline | Alternate [budget template](units/inline.rs.in) for both budget functions and the emitted solve_vram_plan with its four callees |
 | saturating_sub, saturating_add, saturating_mul | Three isolated usize functions through normal return |
 | guarded | [Alternate max_fit_layers](units/guarded.rs.in) with explicit zero test and min |
 
@@ -53,8 +53,19 @@ The two live mutations must compile and fail proof checking with the original
 specification and proof. A changed instruction trace can itself break the
 proof. Replay and the projection witnesses independently detect value changes.
 
-The generated and guarded solvers capture, typecheck and pass static admission. The unmodified
-downstream solver stops at checked_div. Neither solver has a unit receipt.
+The [inline proof](units/solver/Proof.lean) follows the five captured
+bodies through the unsupported, full, minimum and partial paths. It uses
+saturating arithmetic, derives both subtraction bounds, and returns the
+specified tag and fields with the original caller memory. BehaviorV2
+witnesses a finite returning execution. The claim also includes
+WellFormedV2. It makes no separate uniqueness or universal termination claim.
+The [bridge](units/solver/Bridge.lean) relates that exact Spec.solve to
+rustSolveVramPlan under the four KV encodings. The guarded solver passes
+static admission only. The original solver stops at checked_div on the pin.
+The 12 extra boundary cases in boundaries/ are separate from the 2,616 rows.
+They include all eight published inputs from the issue comment plus four
+additional cases. Mapping None to zero must change just one result, followed
+by a clean rebuild.
 The solver command checks equality of a handwritten model of the template
 with LeanSonic's generated model across all result fields and four KV modes.
 It checks the zero-price rule, maximal layer count and modeled byte bound,
@@ -75,6 +86,34 @@ live empty destination and valid inputs in locals 59–61. Reachability from
 the solver entry, behavior after block 19, and correspondence of checked_div
 to the guarded helper remain open. The diagnostic uses no stub for any
 unit receipt.
+
+## Experimental checked division
+
+Keep the original pin and ANNEAL_DIR unchanged. In a separate local clone,
+apply the recorded checked-div.patch to the pin and commit it. The script
+checks the binary diff digest, model digest and clean extension checkout.
+The patch changes the trusted model. This run is separate from the pin.
+With ext pointing to the clone and bins to its rebuilt release directory,
+run the following after the unit command above.
+
+```sh
+tc=$(dirname "$(dirname "$(command -v rustc)")")
+bins="$work/target/release"
+(cd "$ext" && CARGO_TARGET_DIR="$work/target" RUSTC="$tc/bin/rustc" \
+  RUSTFLAGS="-Lnative=$tc/lib -C link-args=-Wl,-rpath,$tc/lib" \
+  cargo build --locked --release -p anneal-rustc-capture -p cargo-anneal)
+python3 scripts/check_vram_division.py "$sonic" "$work/units" "$ext" "$bins" "$work/division"
+(cd "$work/division" && sha256sum --quiet -c SHA256SUMS)
+```
+
+The extension handles usize checked division with an Option result.
+The direct quotient test distinguishes None, Some(0) and Some(MAX).
+The [original helper proof](units/LiveLayer.lean.in) includes the borrow,
+payload read, deallocation and caller memory restoration. Both unit proofs
+are additional diagnostics. The script rechecks the nine pinned proofs,
+requires identical captures for them and separately checks static admission
+of the original six-body solver with no stub. See summary.json for the
+missing solver receipt. The general symbolic evaluator remains unchanged.
 
 ## Reproduce the original three leaf receipts
 

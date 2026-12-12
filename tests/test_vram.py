@@ -35,15 +35,27 @@ class ScopeTests(unittest.TestCase):
 
 class UnitScopeTests(unittest.TestCase):
     def test_solver_and_baseline_separation(self):
-        keys = units.EXPECTED | {"guarded/solve_vram_plan"}
+        keys = units.EXPECTED | {"guarded/solve_vram_plan", "live/max_fit_layers", "option"}
         captures = dict.fromkeys(keys, "typed")
         receipts = {k: {"status": "selected_unit_verified", "kernels": ["con-ron"],
                         "theorem": "Trusted.MirSemantics.UnitTheoremV2"} for k in keys}
         self.assertEqual(units.missing_units(captures, receipts),
-                         ["inline/solve_vram_plan", "live/solve_vram_plan"])
+                         ["live/solve_vram_plan"])
         for k in units.EXPECTED:
             with self.subTest(key=k), self.assertRaises(ValueError):
                 units.missing_units(captures, {key: val for key, val in receipts.items() if key != k})
         receipts["live/memory_plan_fits"]["kernels"] = []
+        with self.assertRaises(ValueError):
+            units.missing_units(captures, receipts)
+
+    def test_static_admission_cannot_replace_a_solver_proof(self):
+        keys = units.EXPECTED | {"live/solve_vram_plan"}
+        captures = dict.fromkeys(keys, "typed")
+        receipts = {k: {"status": "selected_unit_verified", "kernels": ["con-ron"],
+                        "theorem": "Trusted.MirSemantics.UnitTheoremV2"} for k in keys}
+        self.assertEqual(units.missing_units(captures, receipts), [])
+        receipts["live/solve_vram_plan"]["theorem"] = "BodyStaticAdmittedV2"
+        self.assertEqual(units.missing_units(captures, receipts), ["live/solve_vram_plan"])
+        receipts["inline/solve_vram_plan"]["status"] = "proof_failed"
         with self.assertRaises(ValueError):
             units.missing_units(captures, receipts)
