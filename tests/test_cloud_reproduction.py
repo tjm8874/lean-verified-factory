@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import inspect_codex_archives as archives
 import reproduce_codex_cloud as runner
 import setup_codex_cloud as setup
 
@@ -91,6 +92,22 @@ class MatrixTests(unittest.TestCase):
 
 
 class SetupTests(unittest.TestCase):
+    def test_check_both_archives_before_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(archives, "DATA", Path(tmp)):
+            saved, work = Path(tmp), Path(tmp) / "work"
+            work.mkdir()
+            first = saved / "issue16-19-evidence.tar.zst"
+            last = saved / "issue20-evidence.tar.zst"
+            first.write_bytes(b"first")
+            last.write_bytes(b"last")
+            (saved / "evidence.sha256").write_text(
+                f"{setup.digest(first)}  {first.name}\n{setup.digest(last)}  {last.name}\n")
+            last.write_bytes(b"corrupt")
+            with patch.object(archives, "run") as run:
+                with self.assertRaisesRegex(ValueError, "archive digest mismatch"):
+                    archives.unpack(saved, work)
+                run.assert_not_called()
+
     def test_reference_outputs(self):
         counts = {key: len(files) for key, files in runner.read(runner.DATA / "expected.json").items()}
         self.assertEqual(counts, {"16": 10, "17": 19, "18": 19, "19": 11, "20": 32, "20-extended": 6})

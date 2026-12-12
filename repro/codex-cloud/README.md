@@ -166,21 +166,17 @@ host-local paths and generated binaries. For integrity checks, use the
 [manifest in this checkout](evidence.sha256).
 
 ```sh
-repo=$PWD
 saved=$(mktemp -d)
 gh release download verification-16-20-cecf948 --repo tjm8874/lean-verified-factory --dir "$saved"
-(
-  cd "$saved" || exit 1
-  sha256sum -c "$repo/repro/codex-cloud/evidence.sha256" || exit 1
-  mkdir earlier vram
-  tar --zstd -xf issue16-19-evidence.tar.zst -C earlier
-  tar --zstd -xf issue20-evidence.tar.zst -C vram
-  (cd earlier && sha256sum -c "$repo/repro/codex-cloud/issue16-19.sha256") || exit 1
-  for d in final pinned model-final division livecall; do
-    (cd "vram/$d" && sha256sum --quiet -c SHA256SUMS) || exit 1
-  done
-)
+python3 scripts/inspect_codex_archives.py "$saved"
 ```
 
-The digest checks establish integrity of the saved files. The offline
-reproduction command above performs the proofs again.
+The last command runs offline after setup. It needs about 5 GiB of
+temporary space. It checks both archive digests against this checkout
+before extraction and uses only the newly built inspectors. It checks
+the [20 published hashes for #16–#19](issue16-19.sha256), the five #20
+file manifests, 97 reference outputs and 44 historical positive receipts.
+The latter include 14 before and after mutation runs for #16–#18, nine
+pinned and ten extended receipts for #20, and 11 from the separate helper
+experiment. It never executes programs or scripts from the archives.
+Use the reproduction command at the top for fresh proofs.
