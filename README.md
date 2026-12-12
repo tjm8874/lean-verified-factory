@@ -18,7 +18,7 @@ A general-purpose Antigravity plugin and deterministic verification toolkit for 
 | [#17](https://github.com/tjm8874/lean-verified-factory/issues/17#issuecomment-7645902058) | Separate add, fits and remaining proofs in both languages |
 | [#18](https://github.com/tjm8874/lean-verified-factory/issues/18#issuecomment-7646045717) | Reservation predicates, composed Go step and 1,280 comparisons per language |
 | [#19](https://github.com/tjm8874/lean-verified-factory/issues/19#issuecomment-7646115609) | LeanRein generated and downstream Go budget and authorization functions |
-| [#20](examples/vram/README.md) | Partial. Three generated Rust leaf receipts, 2,616 replay rows and separate Lean checks of budget expressions |
+| [#20](examples/vram/README.md) | Partial. Three leaf receipts plus eight V2 receipts including both live budget functions. 2,616 replay rows. Solver unit proofs remain open |
 
 ## Core Philosophy: Deterministic Code First, Agent Judgment Last
 

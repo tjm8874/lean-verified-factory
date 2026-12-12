@@ -1,0 +1,8 @@
+fn max_fit_layers(expert_layers: usize, bytes_per_layer: usize, avail: usize) -> usize {
+    if bytes_per_layer == 0 {
+        expert_layers
+    } else {
+        let fit = avail / bytes_per_layer;
+        expert_layers.min(fit)
+    }
+}

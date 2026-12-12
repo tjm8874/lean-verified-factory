@@ -8,6 +8,8 @@
 
 [English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein 手戻り・Regression 要因分析](examples/leansonic-vs-leanrein-rework-analysis.md) · [Go・Rust 往復検証の試作](examples/roundtrip/README.md)
 
+[VRAM配置の実機検証 #20](examples/vram/README.md) では、LeanSonicの予算2関数と飽和演算を直接使う生成版について、64ビットの有効な全入力で戻り値と呼び出し元メモリの保存を証明しました。配置計画全体のMIR証明は未完了です。
+
 ---
 
 ## 7 層アーキテクチャ（決定論的ツール優先・プロンプト最小化）

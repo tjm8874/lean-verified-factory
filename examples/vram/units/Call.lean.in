@@ -1,0 +1,72 @@
+import Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Word64 Captured Proof
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8000
+
+abbrev beforeK (other : Nat → LocalSlot) := (List.range 58).map other
+abbrev afterArgs (other : Nat → LocalSlot) (tail : List LocalSlot) (result : LocalSlot) :=
+  beforeK other ++ result :: .immediate none :: .immediate none :: .immediate none :: tail
+
+/-- At the captured solver call terminator in block 18, local 58 is live
+    and empty and 59..61 contain the three machine words. On return the
+    caller resumes at block 19, the moved arguments are empty and all
+    unrelated slots and memory are unchanged. Reachability of this state
+    from the solver entry is a separate obligation. -/
+theorem layer_call (cm : CallerMemory) (m : MemoryState) (other : Nat → LocalSlot)
+    (tail : List LocalSlot) (n b a : Nat) (hn : n ≤ limit) (hb : b ≤ limit) (ha : a ≤ limit) :
+    RunsToV2 program
+      (stackStateV2 [frameV2 0 18 17 (beforeK other ++ .immediate none :: slot n :: slot b :: slot a :: tail)] cm m)
+      (stackStateV2 [frameV2 0 19 0 (afterArgs other tail (slot (Spec.layers n b a)))] cm m) := by
+  have h1 := chk n hn
+  have h2 := chk b hb
+  have h3 := chk a ha
+  let args := [Val.scalar (word n),.scalar (word b),.scalar (word a)]
+  have matchesArgs : checkArgsMatchV2 args [ty,ty,ty] = true := by
+    simp [args, checkArgsMatchV2, h1, h2, h3]
+  let caller := frameV2 0 18 17 (afterArgs other tail (.immediate none))
+  let callee := callFrameV2 5 0 0 (initLocalsLoop body_5 args 0 body_5.locals) (some ⟨58,[]⟩) (some 19)
+  refine RunsToV2.step (s' := stackStateV2 [callee,caller] cm m)
+    (evalStepV2_call_ok_imm (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      rfl rfl rfl matchesArgs rfl rfl rfl rfl rfl rfl) ?_
+  have eq : evalBinOp .eq (.scalar (word b)) (.scalar (word 0)) = .ok (.bool (b == 0)) := by
+    change Except.ok (Val.bool (decodeScalar (word b) == decodeScalar (word 0))) = _
+    rw [decode b hb,decode 0 (by decide)]
+    cases b <;> rfl
+  by_cases zero : b = 0
+  · subst b
+    exact
+      RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h1 rfl rfl)) <|
+      RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_return_call_ok (rest := []) rfl rfl rfl rfl rfl rfl rfl rfl
+        rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+        (writePlaceV2_immediate_ok (chk _ (by omega)) rfl rfl)) (.refl _)
+  · rw [show (b == 0) = false by simp [zero]] at eq
+    have hd : a / b ≤ limit := Nat.le_trans (Nat.div_le_self a b) ha
+    simp only [Spec.layers, ite_eq_right (fun h => False.elim (zero h))]
+    exact
+      RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h2 rfl rfl)) <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl (binary_ok (by simp) rfl rfl eq)
+        (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+      RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h3 rfl rfl)) <|
+      RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h2 rfl rfl)) <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl (binary_ok (by simp) rfl rfl eq)
+        (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+      RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl (binary_ok (by simp) rfl rfl (divok ha hb zero))
+        (writePlaceDestV2_immediate_ok (chk _ hd) rfl rfl)) <|
+      RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h1 rfl rfl)) <|
+      RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_assign_local_callers (callers := [caller]) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hd) rfl rfl)) <|
+      RunsToV2.step (evalStepV2_coreCall_contract_ok (callers := [caller]) rfl rfl rfl rfl rfl rfl rfl rfl (minok m hn hd)
+        (writePlaceV2_immediate_ok (chk _ (by omega)) rfl rfl)) <|
+      RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <|
+      RunsToV2.step (evalStepV2_return_call_ok (rest := []) rfl rfl rfl rfl rfl rfl rfl rfl
+        rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+        (writePlaceV2_immediate_ok (chk _ (by omega)) rfl rfl)) (.refl _)
+#print axioms layer_call

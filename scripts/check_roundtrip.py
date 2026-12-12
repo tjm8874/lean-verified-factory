@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/roundtrip"
 ANNEAL = "fa4cceef8c98c83f76a34fec744513439d46f5bb"
@@ -34,7 +34,7 @@ def sha(path):
 
 
 def run(cwd, *args, data=None, env=None):
-    result = subprocess.run(args, cwd=cwd, env=env, input=data, text=True,
+    result = subprocess.run(args, check=False, cwd=cwd, env=env, input=data, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
         raise RuntimeError(f"{args[0]} failed ({result.returncode})\n{result.stdout[-3000:]}")
@@ -69,10 +69,14 @@ def stage(out, name, rules, example=EXAMPLE):
                                         + (example / (name + ".lean.in")).read_text())
     require(spec.count("-- RULES") == 1, "missing shared Lean rules")
     (out / "Spec.lean").write_text(spec.replace("-- RULES", rules))
+    write_request(out, name)
+
+
+def write_request(out, name, root="lib.rs", sources=("lib.rs",)):
     request = {
         "schema_version": 1,
-        "compilation": {"source_root": ".", "crate_root": "lib.rs", "crate_name": "roundtrip",
-                        "source_files": ["lib.rs"], "overflow_checks": False},
+        "compilation": {"source_root": ".", "crate_root": root, "crate_name": "roundtrip",
+                        "source_files": sorted(sources), "overflow_checks": False},
         "scope": {"kind": "selected_unit", "roots": [name]},
         "proof": {"source_root": ".", "sources": [
             {"module": name, "path": name + ".lean", "role": role}
@@ -134,9 +138,17 @@ fn main() {
         require(result == vectors, f"{probe} differs from the Lean oracle")
 
 
-def check_receipt(r, out, name="add"):
+def check_receipt(r, out, name="add", *, v2_sources=None):
     """Postconditions on a fresh verifier run. Never accept a supplied receipt as proof."""
     cfg = r["configuration"]
+    sources = ["lib.rs"] if v2_sources is None else sorted(v2_sources)
+    root = "Trusted.MirSemantics.UnitTheorem"
+    if v2_sources is not None:
+        root += "V2"
+        require(sources and cfg["pointer_bits"] == 64 and cfg["debug_assertions"] is False
+                and cfg["declared_source_files"] == sources and cfg["panic"] == "unwind"
+                and cfg["crate_root"] == ("generated.rs" if "generated.rs" in sources else "lib.rs"),
+                "different V2 build or source set")
     require(r["schema_version"] == 3 and r["status"] == "selected_unit_verified"
             and r["taint_reasons"] == [] and r["experimental"] is True
             and r["elaboration_sandbox"] in ("linux_bwrap", "linux_landlock_seccomp"),
@@ -154,11 +166,11 @@ def check_receipt(r, out, name="add"):
     require(cfg["crate_name"] == "roundtrip" and cfg["target"] == "x86_64-unknown-linux-gnu"
             and cfg["edition"] == "2024" and cfg["overflow_checks"] is False, "different build profile")
     require(r["request_sha256"] == sha(out / "mir/request.json")
-            and r["sources"] == [{"relative_path": "lib.rs", "sha256": sha(out / "lib.rs")}],
+            and r["sources"] == [{"relative_path": f, "sha256": sha(out / f)} for f in sources],
             "request or Rust source drift")
     audit = r["audit"]
     require(audit["theorem"] == "Proof.verify" and audit["specification"] == "Spec.specs"
-            and audit["canonicalRoot"] == "Trusted.MirSemantics.UnitTheorem"
+            and audit["canonicalRoot"] == root
             and audit["exactType"] is True and audit["replay"] is True
             and type(audit["replayedDeclarations"]) is int and audit["replayedDeclarations"] > 0
             and isinstance(audit["kernelsPassed"], list) and "con-ron" in audit["kernelsPassed"]
@@ -172,7 +184,7 @@ def check_receipt(r, out, name="add"):
             "unsupported proof assumptions or warnings")
 
 
-def anneal(out, checkout, name="add"):
+def anneal(out, checkout, name="add", *, v2_sources=None):
     require((sys.platform, platform.machine()) == ("linux", "x86_64"),
             "Anneal requires x86_64 Linux with glibc")
     require(checkout is not None and run(checkout, "git", "rev-parse", "HEAD").strip() == ANNEAL
@@ -187,7 +199,7 @@ def anneal(out, checkout, name="add"):
               "--artifacts", str(out / "mir"))
     (out / "anneal.log").write_text(log)
     result = json.loads(receipt.read_text())
-    check_receipt(result, out, name)
+    check_receipt(result, out, name, v2_sources=v2_sources)
     inspection = run(checkout, *cli, "inspect", str(receipt),
                      "--verify-artifacts", str(out / "mir"), "--require-exact-artifacts",
                      "--require-untainted", "--require-containment",

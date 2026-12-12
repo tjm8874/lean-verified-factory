@@ -1,0 +1,113 @@
+import LeanSonic.Proofs.VramAdmissionRefinement
+
+open LeanSonic.Proofs.VramAdmission LeanSonic.Generated.VramAdmissionRustModel
+
+/- A value model of the generated solver template, restricted to the four
+   declared modes. This theorem does not import a solver MIR execution. -/
+namespace GeneratedSolver
+
+-- LAYERS
+
+/-- Value semantics of unsigned checked_div, including the None branch. -/
+def checked (a p : Nat) : Option Nat := if p = 0 then none else some (a / p)
+
+def fromOption (n : Nat) (q : Option Nat) :=
+  match q with
+  | some k => if k < n then k else n
+  | none => n
+
+theorem option_exact (n p a : Nat) :
+    fromOption n (checked a p) = layers n p a := by
+  by_cases h : p = 0
+  · simp [h, checked, fromOption, layers]
+  · simp [checked, fromOption, layers, h]
+    split <;> omega
+
+theorem guarded_exact (n p a : Nat) : layers n p a = rustMaxFitLayers n p a := by
+  simp [layers, rustMaxFitLayers]
+  (repeat' split) <;> omega
+
+theorem maximal (n p a : Nat) :
+    let k := layers n p a
+    k ≤ n ∧ k*p ≤ a ∧ ∀ j, j ≤ n → j*p ≤ a → j ≤ k := by
+  by_cases zero : p = 0
+  · simp [layers, zero]
+  · have pos : 0 < p := by omega
+    simp only [layers, ite_eq_right (fun h => False.elim (zero h)), ← Nat.le_div_iff_mul_le pos]
+    exact ⟨by omega, by omega, fun j hj hp => by omega⟩
+
+def rate (fp : ModelFootprint) : KvMode → Nat
+  | .denseFp16 => fp.kvBytesPerTokenFp16
+  | .denseInt8 => fp.kvBytesPerTokenInt8
+  | .denseNvfp4 => fp.kvBytesPerTokenNvfp4
+  | .basinKv => fp.basinKvBytesPerSeq
+
+def unsupported (fp : ModelFootprint) (c n : Nat) (m : KvMode) :=
+  rate fp m == 0 && (m == .basinKv || (c != 0 && n != 0))
+
+theorem unsupported_exact (fp : ModelFootprint) (c n : Nat) (m : KvMode) :
+    unsupported fp c n m = (!rustKvModeSupported fp c n m) := by
+  cases m <;> apply Bool.eq_iff_iff.mpr <;>
+    simp [unsupported, rate, rustKvModeSupported] <;> omega
+
+def kv (fp : ModelFootprint) (c n : Nat) (m : KvMode) :=
+  rustSaturatingMul (if m = .basinKv then n else rustSaturatingMul c n) (rate fp m)
+
+theorem kv_exact (fp : ModelFootprint) (c n : Nat) (m : KvMode) :
+    kv fp c n m = rustKvFootprintBytes fp c n m := by cases m <;> rfl
+
+def base (fp : ModelFootprint) (c n : Nat) (m : KvMode) :=
+  rustSaturatingAdd (rustSaturatingAdd fp.fixedWeightsBytes (kv fp c n m))
+    (rustSaturatingAdd fp.peakScratchBytes fp.reserveBytes)
+
+theorem base_exact (fp : ModelFootprint) (c n : Nat) (m : KvMode) :
+    base fp c n m =
+    rustSaturatingAdd (rustSaturatingAdd
+      (rustSaturatingAdd fp.fixedWeightsBytes (rustKvFootprintBytes fp c n m))
+      fp.peakScratchBytes) fp.reserveBytes := by
+  unfold base
+  rw [kv_exact]
+  unfold rustSaturatingAdd
+  change min (min _ _ + min _ _) _ = min (min (min _ _ + _) _ + _) _
+  omega
+
+def cost (fp : ModelFootprint) (c n : Nat) (m : KvMode) (t : UnembedTier) (k : Nat) :=
+  rustSaturatingAdd (rustSaturatingAdd (base fp c n m) (rustUnembedVramBytes fp t))
+    (rustSaturatingMul k fp.bytesPerExpertLayer)
+
+theorem cost_exact (fp : ModelFootprint) (c n : Nat) (m : KvMode) (t : UnembedTier) (k : Nat) :
+    cost fp c n m t k = rustPlanBytes fp c n k t m := by
+  unfold cost rustPlanBytes
+  rw [base_exact]
+  unfold rustSaturatingAdd
+  change min (min (min (min (min _ _ + _) _ + _) _ + _) _ + _) _ =
+    min (min (min (min (min _ _ + _) _ + _) _ + _) _ + _) _
+  omega
+
+def solve (v : Nat) (fp : ModelFootprint) (c n : Nat) (m : KvMode) : AdmissionResult :=
+  if unsupported fp c n m then .unsupportedKvMode m else
+  let full := cost fp c n m .vram fp.expertLayers
+  if full ≤ v then .admitted ⟨fp.expertLayers,0,.vram,m,full⟩ else
+  let tier := if !fp.isFlist && fp.certHeadProxyBytes < fp.unembedBytes then
+                UnembedTier.hostPinned else .vram
+  let floor := rustSaturatingAdd (base fp c n m) (rustUnembedVramBytes fp tier)
+  if v < floor then .rejected floor v else
+  let k := layers fp.expertLayers fp.bytesPerExpertLayer (v-floor)
+  .admitted ⟨k,fp.expertLayers-k,tier,m,cost fp c n m tier k⟩
+
+theorem all_fields (v : Nat) (fp : ModelFootprint) (c n : Nat) (m : KvMode) :
+    solve v fp c n m = rustSolveVramPlan v fp c n m := by
+  simp only [solve, rustSolveVramPlan, unsupported_exact, cost_exact, base_exact,
+    guarded_exact, fallbackUnembedTier, ← Nat.not_le, ite_not]
+
+theorem admitted_bound (v : Nat) (fp : ModelFootprint) (c n : Nat) (m : KvMode)
+    (plan : VramPlan) (ok : solve v fp c n m = .admitted plan) : plan.totalUsedBytes ≤ v := by
+  rw [all_fields] at ok
+  exact LeanSonic.Proofs.VramAdmissionRefinement.rust_solve_vram_plan_never_oom v fp c n m plan ok
+
+#print axioms option_exact
+#print axioms guarded_exact
+#print axioms admitted_bound
+#print axioms all_fields
+#print axioms maximal
+end GeneratedSolver

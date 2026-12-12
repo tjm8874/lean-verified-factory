@@ -3,11 +3,11 @@ import copy
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import check_roundtrip as rt  # noqa: E402
+import check_roundtrip as rt
 
 
 class ReceiptTests(unittest.TestCase):
@@ -45,6 +45,26 @@ class ReceiptTests(unittest.TestCase):
 
     def test_accepts_matching_scope(self):
         rt.check_receipt(self.receipt, self.out)
+
+    def test_v2_requires_explicit_profile_and_complete_source_list(self):
+        r = self.receipt
+        files = ["lib.rs", "module.rs"]
+        (self.out / "module.rs").write_text("module")
+        r["sources"].append({"relative_path": "module.rs", "sha256": rt.sha(self.out / "module.rs")})
+        r["configuration"].update(pointer_bits=64, debug_assertions=False, declared_source_files=files,
+                                  panic="unwind", crate_root="lib.rs")
+        with self.assertRaises(ValueError):
+            rt.check_receipt(r, self.out, v2_sources=files)
+        r["audit"]["canonicalRoot"] += "V2"
+        rt.check_receipt(r, self.out, v2_sources=files)
+        for override in ({"pointer_bits": 32}, {"debug_assertions": True}, {"panic": "abort"},
+                         {"declared_source_files": ["lib.rs"]}, {"crate_root": "module.rs"}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                rt.check_receipt(dict(r, configuration=dict(r["configuration"], **override)),
+                                 self.out, v2_sources=files)
+        (self.out / "module.rs").write_text("drift")
+        with self.assertRaises(ValueError):
+            rt.check_receipt(r, self.out, v2_sources=files)
 
     def test_rejects_drift(self):
         for key, value in (
@@ -96,10 +116,14 @@ class ReceiptTests(unittest.TestCase):
                 raise RuntimeError("artifact mismatch")
             return ""
 
-        with patch.object(rt.sys, "platform", "linux"), patch.object(rt.platform, "machine", return_value="x86_64"), \
-                patch.object(rt, "run", side_effect=fake_run), patch.object(rt, "check_receipt"):
-            with self.assertRaisesRegex(RuntimeError, "artifact mismatch"):
-                rt.anneal(self.out, self.out)
+        with (
+            patch.object(rt.sys, "platform", "linux"),
+            patch.object(rt.platform, "machine", return_value="x86_64"),
+            patch.object(rt, "run", side_effect=fake_run),
+            patch.object(rt, "check_receipt"),
+            self.assertRaisesRegex(RuntimeError, "artifact mismatch"),
+        ):
+            rt.anneal(self.out, self.out)
 
     def test_rejects_stale_files(self):
         for name in ("lib.rs", "mir/request.json", "Spec.lean", "Proof.lean"):
