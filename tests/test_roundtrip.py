@@ -3,6 +3,7 @@ import copy
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -18,17 +19,28 @@ class ReceiptTests(unittest.TestCase):
         for name in ("mir/request.json", "lib.rs", "Spec.lean", "Proof.lean"):
             (self.out / name).write_text(name)
         self.receipt = {
-            "schema_version": 3, "status": "selected_unit_verified", "experimental": False,
+            "schema_version": 3, "status": "selected_unit_verified", "experimental": True,
+            "candidate_features": ["mir_ast", "mir_semantics"],
+            "observed_anneal_unstable_features": [
+                {"id": "capture_alpha", "source": "capture"},
+                {"id": "mir_ast", "source": "cartridge"},
+                {"id": "mir_semantics", "source": "cartridge"},
+            ],
             "elaboration_sandbox": "linux_bwrap", "taint_reasons": [],
             "configuration": {"target": "x86_64-unknown-linux-gnu", "crate_name": "roundtrip",
-                              "overflow_checks": False},
+                              "edition": "2024", "overflow_checks": False},
             "scope": {"kind": "selected_unit", "roots": ["add"]},
             "selected": [{"path": "add"}],
             "request_sha256": rt.sha(self.out / "mir/request.json"),
             "sources": [{"relative_path": "lib.rs", "sha256": rt.sha(self.out / "lib.rs")}],
-            "audit": {"axioms": ["propext"], "sources": [
-                {"module": m, "role": role, "sourceSha256": rt.sha(self.out / (m + ".lean"))}
-                for m, role in (("Proof", "proof"), ("Spec", "specification"))]},
+            "audit": {
+                "theorem": "Proof.verify", "specification": "Spec.specs",
+                "canonicalRoot": "Trusted.MirSemantics.UnitTheorem",
+                "replay": True, "exactType": True, "sorryDeclarations": [],
+                "kernelsPassed": ["con-ron"], "replayedDeclarations": 2264,
+                "axioms": ["propext"], "sources": [
+                    {"module": m, "role": role, "sourceSha256": rt.sha(self.out / (m + ".lean"))}
+                    for m, role in (("Proof", "proof"), ("Spec", "specification"))]},
         }
 
     def test_accepts_matching_scope(self):
@@ -37,7 +49,16 @@ class ReceiptTests(unittest.TestCase):
     def test_rejects_drift(self):
         for key, value in (
             ("status", "tainted_selected_unit_verified"), ("taint_reasons", ["unpinned_lean"]),
-            ("experimental", True), ("elaboration_sandbox", "none"), ("schema_version", 2),
+            ("experimental", False), ("candidate_features", []),
+            ("candidate_features", ["mir_ast", "mir_semantics", "memory"]),
+            ("observed_anneal_unstable_features", []),
+            ("audit.theorem", "Proof.other"), ("audit.specification", "Spec.other"),
+            ("audit.canonicalRoot", "Trusted.MirSemantics.UnitTheoremV2"),
+            ("audit.exactType", False), ("audit.replay", False),
+            ("audit.sorryDeclarations", ["Proof.hole"]), ("audit.kernelsPassed", ["lean4"]),
+            ("audit.kernelsPassed", "con-ron"), ("audit.replayedDeclarations", 0),
+            ("configuration.edition", "2021"), ("selected", [{"path": "fits"}]),
+            ("elaboration_sandbox", "none"), ("schema_version", 2),
             ("scope.roots", ["fits"]), ("selected", []), ("audit.axioms", ["sorryAx"]),
             ("configuration.overflow_checks", True), ("configuration.target", "aarch64"),
             ("audit.sources", []), ("spec_warnings", ["vacuous"]), ("sources", []),
@@ -47,6 +68,38 @@ class ReceiptTests(unittest.TestCase):
                 parent, _, name = key.rpartition(".")
                 (r[parent] if parent else r)[name] = value
                 rt.check_receipt(r, self.out)
+
+    def test_exact_feature_provenance(self):
+        features = self.receipt["observed_anneal_unstable_features"]
+        features.reverse()
+        rt.check_receipt(self.receipt, self.out)
+        for bad in (features[:-1], features + features[:1],
+                    features + [{"id": "memory", "source": "cartridge"}],
+                    [dict(f, source="cartridge") for f in features]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rt.check_receipt(dict(self.receipt, observed_anneal_unstable_features=bad), self.out)
+
+    def test_artifact_inspection_failure_blocks_success(self):
+        def fake_run(cwd, *cmd, **kwargs):
+            if cmd[:2] == ("git", "rev-parse"):
+                return rt.ANNEAL + "\n"
+            if "verify" in cmd:
+                (self.out / "anneal.json").write_text("{}")
+            if "inspect" in cmd:
+                self.assertIn("--require-exact-artifacts", cmd)
+                self.assertIn("--require-untainted", cmd)
+                self.assertIn("--require-containment", cmd)
+                self.assertIn("--verify-artifacts", cmd)
+                self.assertEqual(cmd[cmd.index("--verify-artifacts") + 1], str(self.out / "mir"))
+                allowed = cmd[cmd.index("--allow-anneal-unstable") + 1].split(",")
+                self.assertCountEqual(allowed, ["capture_alpha", "mir_ast", "mir_semantics"])
+                raise RuntimeError("artifact mismatch")
+            return ""
+
+        with patch.object(rt.sys, "platform", "linux"), patch.object(rt.platform, "machine", return_value="x86_64"), \
+                patch.object(rt, "run", side_effect=fake_run), patch.object(rt, "check_receipt"):
+            with self.assertRaisesRegex(RuntimeError, "artifact mismatch"):
+                rt.anneal(self.out, self.out)
 
     def test_rejects_stale_files(self):
         for name in ("lib.rs", "mir/request.json", "Spec.lean", "Proof.lean"):

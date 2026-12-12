@@ -70,10 +70,22 @@ build, a different target, or a different MIR shape needs its own verification.
 
 The driver requires a fresh schema v3 receipt, Linux containment, the selected
 function, matching source and normalized request digests, and untainted status.
+Anneal's experimental flag is separate from taint. For this pin the pilot
+requires exactly `capture_alpha` (capture), `mir_ast` and `mir_semantics`
+(cartridges). It checks `Proof.verify` against `Spec.specs` with the exact
+Profile v1 unit theorem type, replay including con-ron, no proof holes and
+no specification warnings. The pinned CLI must independently accept
+`inspect --verify-artifacts ... --require-exact-artifacts`. Review `inspect.log`
+and `summary.json` alongside the original evidence.
 Archive the raw receipt and inspect assumptions, deferred obligations and the
 toolchain identities. No saved receipt can be supplied as a substitute for a run.
-Missing tools or rejected evidence fail the Linux command. Treat this adapter as
-experimental until a live Linux run and a failing mutated proof have been reviewed.
+Missing tools or rejected evidence fail the Linux command.
+[The Linux report in #15](https://github.com/tjm8874/lean-verified-factory/issues/15)
+records a qualified proof of add, rejection of subtraction at proof audit,
+and successful evidence inspection with a server-local adjustment to the
+original receipt policy. It covers the reported run only. The factory
+reimplementation of that adjustment requires a fresh Linux run. No claim
+extends to fits, any caller, the whole crate or a distributed binary.
 
 ## Extending the pilot
 

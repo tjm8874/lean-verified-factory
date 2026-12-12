@@ -16,6 +16,9 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples/roundtrip"
 ANNEAL = "fa4cceef8c98c83f76a34fec744513439d46f5bb"
 PROOF = "tests/corpora/scalar_specs/u32_wrapping_add_expr/Proof.lean"
 LEAN = "leanprover/lean4:v4.36.0"
+# Observed on the pinned release in #15. Stability and taint are independent.
+CARTRIDGES = ("mir_ast", "mir_semantics")
+FEATURES = {"capture_alpha": "capture", **dict.fromkeys(CARTRIDGES, "cartridge")}
 FOUNDATION = {"propext", "Quot.sound", "Classical.choice"}
 
 
@@ -120,24 +123,38 @@ def check_receipt(r, out):
     """Postconditions on a fresh verifier run. Never accept a supplied receipt as proof."""
     cfg = r["configuration"]
     require(r["schema_version"] == 3 and r["status"] == "selected_unit_verified"
-            and r["taint_reasons"] == [] and r["experimental"] is False
+            and r["taint_reasons"] == [] and r["experimental"] is True
             and r["elaboration_sandbox"] in ("linux_bwrap", "linux_landlock_seccomp"),
             "unclean or unsupported Anneal result")
+    observed = r["observed_anneal_unstable_features"]
+    require(isinstance(r["candidate_features"], list)
+            and sorted(r["candidate_features"]) == sorted(CARTRIDGES)
+            and isinstance(observed, list) and len(observed) == len(FEATURES)
+            and all({"id": name, "source": origin} in observed for name, origin in FEATURES.items()),
+            "unexpected Anneal feature set or provenance")
     require(r["scope"]["kind"] == "selected_unit" and r["scope"]["roots"] == ["add"]
             and not r["scope"].get("instantiations")
             and len(r["selected"]) == 1 and r["selected"][0]["path"] in ("add", "roundtrip::add"),
             "different MIR scope")
     require(cfg["crate_name"] == "roundtrip" and cfg["target"] == "x86_64-unknown-linux-gnu"
-            and cfg["overflow_checks"] is False, "different build profile")
+            and cfg["edition"] == "2024" and cfg["overflow_checks"] is False, "different build profile")
     require(r["request_sha256"] == sha(out / "mir/request.json")
             and r["sources"] == [{"relative_path": "lib.rs", "sha256": sha(out / "lib.rs")}],
             "request or Rust source drift")
+    audit = r["audit"]
+    require(audit["theorem"] == "Proof.verify" and audit["specification"] == "Spec.specs"
+            and audit["canonicalRoot"] == "Trusted.MirSemantics.UnitTheorem"
+            and audit["exactType"] is True and audit["replay"] is True
+            and type(audit["replayedDeclarations"]) is int and audit["replayedDeclarations"] > 0
+            and isinstance(audit["kernelsPassed"], list) and "con-ron" in audit["kernelsPassed"]
+            and audit["sorryDeclarations"] == [], "incomplete or mismatched proof audit")
     for module, role in (("Spec", "specification"), ("Proof", "proof")):
-        entries = [a for a in r["audit"]["sources"] if a["module"] == module]
+        entries = [a for a in audit["sources"] if a["module"] == module]
         require(len(entries) == 1 and entries[0]["role"] == role
                 and entries[0]["sourceSha256"] == sha(out / (module + ".lean")), "Lean source drift")
-    require(set(r["audit"]["axioms"]) <= FOUNDATION and not r.get("sorry_declarations")
-            and not r.get("spec_warnings"), "unsupported proof assumptions or warnings")
+    require(isinstance(audit["axioms"], list) and set(audit["axioms"]) <= FOUNDATION
+            and r.get("sorry_declarations", []) == [] and r.get("spec_warnings", []) == [],
+            "unsupported proof assumptions or warnings")
 
 
 def anneal(out, checkout):
@@ -149,11 +166,18 @@ def anneal(out, checkout):
     # Use an upstream proof dependency in the disposable build only. The property is ours.
     (out / "Proof.lean").write_text(run(checkout, "git", "show", f"{ANNEAL}:{PROOF}"))
     receipt = out / "anneal.json"
-    log = run(checkout, "cargo", "run", "--locked", "-p", "cargo-anneal", "--",
-              "verify", "--request", str(out / "request.json"), "--receipt-out", str(receipt),
+    cli = ("cargo", "run", "--locked", "-p", "cargo-anneal", "--")
+    log = run(checkout, *cli, "verify", "--request", str(out / "request.json"), "--receipt-out", str(receipt),
               "--artifacts", str(out / "mir"))
     (out / "anneal.log").write_text(log)
-    check_receipt(json.loads(receipt.read_text()), out)
+    result = json.loads(receipt.read_text())
+    check_receipt(result, out)
+    inspection = run(checkout, *cli, "inspect", str(receipt),
+                     "--verify-artifacts", str(out / "mir"), "--require-exact-artifacts",
+                     "--require-untainted", "--require-containment",
+                     "--allow-anneal-unstable", ",".join(FEATURES))
+    (out / "inspect.log").write_text(inspection)
+    return result
 
 
 def main():
@@ -176,7 +200,7 @@ def main():
     if args.anneal:
         # Anneal resolves its own pinned Lean toolchain.
         del os.environ["ELAN_TOOLCHAIN"], os.environ["LEAN_PATH"]
-        anneal(out, args.anneal.resolve())
+        result = anneal(out, args.anneal.resolve())
     summary = {"go_exact": ["Add", "Fits"], "native_pairs": 81,
                "rust_mir_add": "selected_unit_verified" if args.anneal else "unverified",
                "rust_mir_fits": "unverified",
@@ -185,10 +209,18 @@ def main():
                           "Spec.lean", "request.json", "vectors.txt")}}
     if args.anneal:
         summary["anneal_rev"] = ANNEAL
-        for name in ("anneal.json", "mir/request.json", "Proof.lean"):
+        summary["rust_mir_evidence"] = {
+            "experimental": result["experimental"],
+            "features": result["observed_anneal_unstable_features"],
+            "assumptions": result["assumptions"], "deferred": result["deferred"],
+            "replayed": result["audit"]["replayedDeclarations"],
+            "kernels": result["audit"]["kernelsPassed"],
+        }
+        for name in ("anneal.json", "mir/request.json", "Proof.lean", "inspect.log"):
             summary["sha256"][name] = sha(out / name)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print("Rust MIR add:", summary["rust_mir_add"], "| Rust MIR fits: unverified")
+    print("Rust MIR add:", summary["rust_mir_add"],
+          "(experimental, scoped)" if args.anneal else "", "| Rust MIR fits: unverified")
 
 
 if __name__ == "__main__":
