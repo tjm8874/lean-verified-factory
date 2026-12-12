@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ LEAN = "leanprover/lean4:v4.36.0"
 # Observed on the pinned release in #15. Stability and taint are independent.
 CARTRIDGES = ("mir_ast", "mir_semantics")
 FEATURES = {"capture_alpha": "capture", **dict.fromkeys(CARTRIDGES, "cartridge")}
+TARGETS = ("add", "fits", "remaining")
 FOUNDATION = {"propext", "Quot.sound", "Classical.choice"}
 
 
@@ -46,24 +48,36 @@ def generate(out):
     run(out, "lean", "-o", "Rules.olean", "Rules.lean")
     vectors = run(out, "lean", "--run", "Emit.lean")
     rows = [line.split() for line in vectors.splitlines()]
-    require(len(rows) == 81 and all(len(row) == 4 for row in rows)
+    require(len(rows) == 81 and all(len(row) == 5 for row in rows)
             and len({tuple(row[:2]) for row in rows}) == 81, "invalid oracle")
     (out / "vectors.txt").write_text(vectors)
     (out / "go.mod").write_text("module example.org/roundtrip\n\ngo 1.23\n")
-    spec = (EXAMPLE / "MirSpec.lean.in").read_text()
+    for name in TARGETS:
+        target = out / name
+        target.mkdir()
+        shutil.copyfile(out / "lib.rs", target / "lib.rs")
+        stage(target, name, (out / "Rules.lean").read_text())
+    return vectors
+
+
+def stage(out, name, rules):
+    template = "MirSpec.lean.in" if name == "add" else name + ".in"
+    spec = (EXAMPLE / template).read_text()
+    if name != "add":
+        (out / "Proof.lean").write_text((EXAMPLE / "Symbolic.lean.in").read_text() + "\n"
+                                        + (EXAMPLE / (name + ".lean.in")).read_text())
     require(spec.count("-- RULES") == 1, "missing shared Lean rules")
-    (out / "Spec.lean").write_text(spec.replace("-- RULES", (out / "Rules.lean").read_text()))
+    (out / "Spec.lean").write_text(spec.replace("-- RULES", rules))
     request = {
         "schema_version": 1,
         "compilation": {"source_root": ".", "crate_root": "lib.rs", "crate_name": "roundtrip",
                         "source_files": ["lib.rs"], "overflow_checks": False},
-        "scope": {"kind": "selected_unit", "roots": ["add"]},
+        "scope": {"kind": "selected_unit", "roots": [name]},
         "proof": {"source_root": ".", "sources": [
             {"module": name, "path": name + ".lean", "role": role}
             for name, role in (("Spec", "specification"), ("Proof", "proof"))]},
     }
     (out / "request.json").write_text(json.dumps(request, indent=2) + "\n")
-    return vectors
 
 
 def check_go(out, lib):
@@ -75,7 +89,7 @@ def check_go(out, lib):
     run(out, "lean", "-o", model + ".olean", model + ".lean")
     report = run(out, "lean", "-o", "Bridge.olean", "Bridge.lean")
     (out / "axioms.txt").write_text(report)
-    for name in ("add_exact", "fits_exact"):
+    for name in ("add_exact", "fits_exact", "remaining_exact"):
         require(f"'Factory.{name}' does not depend on any axioms" in report,
                 f"{name} must be axiom-free")
     for name in ("add_contract", "fits_contract"):
@@ -93,11 +107,11 @@ def compare(out, vectors):
 import ("fmt"; "example.org/roundtrip/policy")
 func main() {
     var x, y uint32
-    var sum uint32
+    var sum, left uint32
     var fits bool
     for {
-        if _, err := fmt.Scan(&x, &y, &sum, &fits); err != nil { return }
-        fmt.Println(x, y, policy.Add(x,y), policy.Fits(x,y))
+        if _, err := fmt.Scan(&x, &y, &sum, &fits, &left); err != nil { return }
+        fmt.Println(x, y, policy.Add(x,y), policy.Fits(x,y), policy.Remaining(x,y))
     }
 }
 ''')
@@ -108,7 +122,7 @@ fn main() {
         let mut fields = line.split_whitespace();
         let x = fields.next().unwrap().parse::<u32>().unwrap();
         let y = fields.next().unwrap().parse::<u32>().unwrap();
-        println!("{} {} {} {}", x, y, policy::add(x,y), policy::fits(x,y));
+        println!("{} {} {} {} {}", x, y, policy::add(x,y), policy::fits(x,y), policy::remaining(x,y));
     }
 }
 ''')
@@ -119,7 +133,7 @@ fn main() {
         require(result == vectors, f"{probe} differs from the Lean oracle")
 
 
-def check_receipt(r, out):
+def check_receipt(r, out, name="add"):
     """Postconditions on a fresh verifier run. Never accept a supplied receipt as proof."""
     cfg = r["configuration"]
     require(r["schema_version"] == 3 and r["status"] == "selected_unit_verified"
@@ -132,9 +146,9 @@ def check_receipt(r, out):
             and isinstance(observed, list) and len(observed) == len(FEATURES)
             and all({"id": name, "source": origin} in observed for name, origin in FEATURES.items()),
             "unexpected Anneal feature set or provenance")
-    require(r["scope"]["kind"] == "selected_unit" and r["scope"]["roots"] == ["add"]
+    require(r["scope"]["kind"] == "selected_unit" and r["scope"]["roots"] == [name]
             and not r["scope"].get("instantiations")
-            and len(r["selected"]) == 1 and r["selected"][0]["path"] in ("add", "roundtrip::add"),
+            and len(r["selected"]) == 1 and r["selected"][0]["path"] in (name, "roundtrip::" + name),
             "different MIR scope")
     require(cfg["crate_name"] == "roundtrip" and cfg["target"] == "x86_64-unknown-linux-gnu"
             and cfg["edition"] == "2024" and cfg["overflow_checks"] is False, "different build profile")
@@ -157,21 +171,22 @@ def check_receipt(r, out):
             "unsupported proof assumptions or warnings")
 
 
-def anneal(out, checkout):
+def anneal(out, checkout, name="add"):
     require((sys.platform, platform.machine()) == ("linux", "x86_64"),
             "Anneal requires x86_64 Linux with glibc")
     require(checkout is not None and run(checkout, "git", "rev-parse", "HEAD").strip() == ANNEAL
             and not run(checkout, "git", "status", "--porcelain").strip(),
             "expected a clean Anneal checkout at " + ANNEAL)
     # Use an upstream proof dependency in the disposable build only. The property is ours.
-    (out / "Proof.lean").write_text(run(checkout, "git", "show", f"{ANNEAL}:{PROOF}"))
+    if name == "add":
+        (out / "Proof.lean").write_text(run(checkout, "git", "show", f"{ANNEAL}:{PROOF}"))
     receipt = out / "anneal.json"
     cli = ("cargo", "run", "--locked", "-p", "cargo-anneal", "--")
     log = run(checkout, *cli, "verify", "--request", str(out / "request.json"), "--receipt-out", str(receipt),
               "--artifacts", str(out / "mir"))
     (out / "anneal.log").write_text(log)
     result = json.loads(receipt.read_text())
-    check_receipt(result, out)
+    check_receipt(result, out, name)
     inspection = run(checkout, *cli, "inspect", str(receipt),
                      "--verify-artifacts", str(out / "mir"), "--require-exact-artifacts",
                      "--require-untainted", "--require-containment",
@@ -196,31 +211,40 @@ def main():
         vectors = generate(out)
         check_go(out, args.go_lib.resolve())
         compare(out, vectors)
-    print("Go Add, Fits: kernel checked. Native Go and Rust: 81 pairs match Lean.", flush=True)
+    print("Go Add, Fits, Remaining: kernel checked. Native Go and Rust: 81 pairs match Lean.", flush=True)
     if args.anneal:
         # Anneal resolves its own pinned Lean toolchain.
         del os.environ["ELAN_TOOLCHAIN"], os.environ["LEAN_PATH"]
-        result = anneal(out, args.anneal.resolve())
-    summary = {"go_exact": ["Add", "Fits"], "native_pairs": 81,
-               "rust_mir_add": "selected_unit_verified" if args.anneal else "unverified",
-               "rust_mir_fits": "unverified",
+        def verify(name):
+            target = out / name
+            require(sha(target / "lib.rs") == sha(out / "lib.rs"), "different Rust source")
+            return anneal(target, args.anneal.resolve(), name)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = dict(zip(TARGETS, pool.map(verify, TARGETS)))
+    summary = {"go_exact": [n.capitalize() for n in TARGETS], "native_pairs": 81,
                "sha256": {p: sha(out / p) for p in ("Rules.lean", "Emit.lean", "Bridge.lean",
                           "Factory/Gen/Policy.lean", "policy/policy_gen.go", "lib.rs",
-                          "Spec.lean", "request.json", "vectors.txt")}}
-    if args.anneal:
-        summary["anneal_rev"] = ANNEAL
-        summary["rust_mir_evidence"] = {
-            "experimental": result["experimental"],
-            "features": result["observed_anneal_unstable_features"],
-            "assumptions": result["assumptions"], "deferred": result["deferred"],
-            "replayed": result["audit"]["replayedDeclarations"],
-            "kernels": result["audit"]["kernelsPassed"],
-        }
-        for name in ("anneal.json", "mir/request.json", "Proof.lean", "inspect.log"):
-            summary["sha256"][name] = sha(out / name)
+                          "axioms.txt", "vectors.txt")}}
+    for name in TARGETS:
+        status = results[name]["status"] if args.anneal else "unverified"
+        summary["rust_mir_" + name] = status
+        print("Rust MIR", name, status)
+        files = ["lib.rs", "Spec.lean", "request.json"]
+        if args.anneal:
+            result = results[name]
+            summary["anneal_rev"] = ANNEAL
+            summary.setdefault("rust_mir_evidence", {})[name] = {
+                "experimental": result["experimental"],
+                "features": result["observed_anneal_unstable_features"],
+                "assumptions": result["assumptions"], "deferred": result["deferred"],
+                "replayed": result["audit"]["replayedDeclarations"],
+                "kernels": result["audit"]["kernelsPassed"],
+            }
+            files.extend(["anneal.json", "mir/request.json", "Proof.lean", "inspect.log"])
+        for item in files:
+            summary["sha256"][name + "/" + item] = sha(out / name / item)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print("Rust MIR add:", summary["rust_mir_add"],
-          "(experimental, scoped)" if args.anneal else "", "| Rust MIR fits: unverified")
 
 
 if __name__ == "__main__":

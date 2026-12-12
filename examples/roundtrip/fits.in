@@ -1,0 +1,19 @@
+prelude
+import Trusted.MirSemantics
+
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics
+
+-- RULES
+
+def specs : Specs :=
+  { safety := fun _ _ => True
+    property := fun program =>
+      ∃ body, program.bodies = [body] ∧
+        ∀ x y : BitVec 128, truncateBits .i32 x = x → truncateBits .i32 y = y →
+          Behavior (entryProgForBody program 0)
+            { args := [.scalar ⟨.i32, false, x⟩, .scalar ⟨.i32, false, y⟩] }
+            (.returned ⟨.bool (fitsRule (fun a b => decide (a ≤ b))
+              (decodeScalar ⟨.i32, false, x⟩) (decodeScalar ⟨.i32, false, y⟩)), ⟨[]⟩⟩) }
+
+end Spec

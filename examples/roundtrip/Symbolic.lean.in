@@ -1,0 +1,61 @@
+prelude
+import Expected
+import Anneal.MirSymExec.Exec
+
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirSymExec Anneal.MirTotal
+
+noncomputable def a : SymScalar := .var 0 .i32 false
+noncomputable def b : SymScalar := .var 1 .i32 false
+noncomputable def args : List SymVal := [.scalar a, .scalar b]
+noncomputable def test : SymBool := .cmp .le a b
+def word (x : BitVec 128) : Val := .scalar ⟨.i32, false, x⟩
+def env (x y : BitVec 128) : SymEnv := fun i => cond (Nat.beq i 0) (word x) (word y)
+noncomputable def num (x : BitVec 128) := decodeScalar ⟨.i32, false, x⟩
+
+theorem mapped (x y : BitVec 128) (hx : truncateBits .i32 x = x) (hy : truncateBits .i32 y = y) :
+    args.map (SymVal.eval (env x y)) = [word x, word y] := by
+  change [word (truncateBitsComp .i32 x), word (truncateBitsComp .i32 y)] = _
+  rw [truncateBitsComp_eq, truncateBitsComp_eq, hx, hy]
+
+theorem cmp (x y : BitVec 128) (hx : truncateBits .i32 x = x) (hy : truncateBits .i32 y = y) :
+    test.eval (env x y) = decide (num x ≤ num y) := by
+  change intBleComp (decodeScalarComp ⟨.i32, false, truncateBitsComp .i32 x⟩)
+    (decodeScalarComp ⟨.i32, false, truncateBitsComp .i32 y⟩) = _
+  rw [intBleComp_eq_dec, decodeScalarComp_eq, decodeScalarComp_eq,
+      truncateBitsComp_eq, truncateBitsComp_eq, hx, hy]
+  rfl
+
+theorem finish (paths : List (SymBool × SymVal))
+    (run : symRunPaths Captured.body_0 32 (.lit true) (symEntry Captured.body_0 args) = some paths)
+    (result : BitVec 128 → BitVec 128 → Val)
+    (post : ∀ x y, truncateBits .i32 x = x → truncateBits .i32 y = y →
+      ∀ p, p ∈ paths → p.1.eval (env x y) = true → p.2.eval (env x y) = result x y) :
+    (∀ id body, Trusted.MirSemantics.getElem? Captured.program.bodies id = some body →
+      BodyVerified Captured.program id body (fun _ => True)) ∧
+    (∀ x y, truncateBits .i32 x = x → truncateBits .i32 y = y →
+      Behavior (entryProgForBody Captured.program 0) {args := [word x, word y]}
+        (.returned ⟨result x y, ⟨[]⟩⟩)) := by
+  constructor
+  · intro id body found
+    cases id with
+    | succ _ => cases found
+    | zero =>
+      injection found with e
+      subst e
+      refine bodyVerified_of_symRunPaths rfl rfl run (fun vs valid _ => ?_)
+      change checkArgsMatch vs [.int .i32 false, .int .i32 false] = true at valid
+      let ⟨u, us, eu, hu, tail⟩ := checkArgsMatch_cons_iff.mp valid
+      let ⟨v, vs', ev, hv, nil⟩ := checkArgsMatch_cons_iff.mp tail
+      let ⟨x, ex, hx⟩ := checkVal_int_iff.mp hu
+      let ⟨y, ey, hy⟩ := checkVal_int_iff.mp hv
+      refine ⟨env x y, ?_⟩
+      rw [eu, ev, checkArgsMatch_nil_iff.mp nil, ex, ey, mapped x y hx hy]
+      rfl
+  · intro x y hx hy
+    let ⟨p, mem, pc, exec⟩ := symRunPaths_sound rfl run (env x y) rfl
+    rw [symEntry_toState, mapped x y hx hy, post x y hx hy p mem pc] at exec
+    refine behavior_of_returns rfl rfl ?_ (executes_returns exec)
+    change checkArgsMatch [word x, word y] [.int .i32 false, .int .i32 false] = true
+    exact checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨x, rfl, hx⟩,
+      checkArgsMatch_cons_iff.mpr ⟨_, _, rfl, checkVal_int_iff.mpr ⟨y, rfl, hy⟩, rfl⟩⟩

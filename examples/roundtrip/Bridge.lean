@@ -30,4 +30,14 @@ theorem fits_contract : Policy.Fits.spec := by
 #print axioms add_contract
 #print axioms fits_contract
 
+theorem remaining_exact (x y : UInt32) :
+    Policy.Remaining x y = pure (remainingRule (fun a b => decide (a ≤ b)) (· - ·) cond 0 x y) := by
+  unfold Policy.Remaining remainingRule fitsRule
+  dsimp only
+  split
+  · rename_i h; rw [decide_eq_true h]; rfl
+  · rename_i h; rw [decide_eq_false h]; rfl
+
+#print axioms remaining_exact
+
 end Factory

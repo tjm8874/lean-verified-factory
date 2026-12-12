@@ -1,0 +1,38 @@
+noncomputable def diff : SymVal := .scalar (.binOp .sub b a)
+noncomputable def zero : SymVal := .conc (word (BitVec.ofNat 128 0))
+noncomputable def answer (x y : BitVec 128) : Val :=
+  word (truncateBits .i32 (bvOfInt 128 (cond (decide (num x ≤ num y)) (num y - num x) 0)))
+
+theorem verify : Expected.claim := by
+  have h := finish [(test, diff), (.not test, zero)] rfl answer (by
+    intro x y hx hy p mem pc
+    unfold answer
+    rw [← cmp x y hx hy]
+    cases mem with
+    | head =>
+      change test.eval (env x y) = true at pc
+      rw [pc]
+      have sub : evalBinOpComp .sub (word y) (word x) =
+          .ok (word (truncateBits .i32 (bvOfInt 128 (num y - num x)))) := by
+        rw [evalBinOpComp_eq]
+        unfold word evalBinOp evalArithOp truncateScalar
+        dsimp only
+        have off (z : Bool) : (z && false) = false := by cases z <;> rfl
+        exact ite_bool_false (off _)
+      change Val.scalar (match evalBinOpComp .sub (word (truncateBitsComp .i32 y))
+        (word (truncateBitsComp .i32 x)) with
+        | .ok (.scalar sv) => sv
+        | _ => ⟨.i32, false, BitVec.ofNat 128 0⟩) = _
+      rw [truncateBitsComp_eq, truncateBitsComp_eq, hy, hx, sub]
+      rfl
+    | tail _ rest =>
+      cases rest with
+      | tail _ e => cases e
+      | head =>
+        change (!test.eval (env x y)) = true at pc
+        cases e : test.eval (env x y) with
+        | false => rfl
+        | true => rw [e] at pc; cases pc)
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, h.1, Captured.body_0, rfl, h.2⟩
+
+end Proof

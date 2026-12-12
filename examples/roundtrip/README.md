@@ -9,7 +9,8 @@ It does not translate arbitrary Lean programs.
 | Rule | Domain | Go acceptance | Rust acceptance |
 | --- | --- | --- | --- |
 | Add | All pairs of unsigned 32-bit words, sum modulo 2^32 | Equality in GoM and the integer contract | Native comparison. Linux probe also requests scoped MIR verification |
-| Fits | Requested size ≤ available capacity, including equality | Equality in GoM and the boolean contract | Native comparison only, MIR unverified |
+| Fits | Requested size ≤ available capacity, including equality | Equality in GoM and the boolean contract | Scoped MIR proof of unsigned comparison |
+| Remaining | available − needed when Fits, otherwise 0 | Equality in GoM | Scoped MIR proof of both branches |
 
 The arithmetic rule exercises overflow in the two languages. Wrapping sums
 must not be used to enforce financial or allocation limits. Compare a request
@@ -35,13 +36,13 @@ python3 scripts/check_roundtrip.py --local --go-lib "$lib" --out "$work/local"
 The output directory must be new. Review the emitted files, extracted
 `Factory/Gen/Policy.lean`, `axioms.txt`, `vectors.txt` and `summary.json`.
 [Bridge.lean](Bridge.lean) imports only the fresh extraction and the source
-rules. Both equality proofs require normal return for *every* input. The Go
+rules. All equality proofs require normal return for *every* input. The Go
 contract for addition admits exactly the mathematical sum or the sum minus
-2^32, given the result type. The two equality proofs must use no axioms.
+2^32, given the result type. The three equality proofs must use no axioms.
 The contract proofs allow only the three standard Lean foundations.
 
 The driver builds a CGO-disabled Go binary and a Rust binary, then compares
-both with the same 9 × 9 Lean oracle. A local pass always records both Rust
+both with the same 9 × 9 Lean oracle. A local pass always records all Rust
 MIR fields as unverified. For a mutation check, change only the comparison
 in the emitter from `<=` to `<`. A fresh run must fail at `fits_exact`.
 Changing only the emitted Rust addition to subtraction must fail native parity.
@@ -64,7 +65,7 @@ The driver stages the upstream scalar addition proof from that commit as an
 external build input, preserving its license notice. The factory supplies
 [its own specification](MirSpec.lean.in), embedding the same Rules.lean source.
 Anneal checks the proof against the captured MIR and that specific property.
-Only `add` is selected. Its intended result is the decoded integer sum truncated
+Each run selects one of `add`, `fits`, and `remaining` in the same generated library. The intended result of `add` is the decoded integer sum truncated
 to 32 bits. The Rust build requires overflow checks off. A checked-overflow
 build, a different target, or a different MIR shape needs its own verification.
 
@@ -75,7 +76,7 @@ requires exactly `capture_alpha` (capture), `mir_ast` and `mir_semantics`
 (cartridges). It checks `Proof.verify` against `Spec.specs` with the exact
 Profile v1 unit theorem type, replay including con-ron, no proof holes and
 no specification warnings. The pinned CLI must independently accept
-`inspect --verify-artifacts ... --require-exact-artifacts`. Review `inspect.log`
+`inspect --verify-artifacts ... --require-exact-artifacts`. For each function, review `<name>/inspect.log`
 and `summary.json` alongside the original evidence.
 Archive the raw receipt and inspect assumptions, deferred obligations and the
 toolchain identities. No saved receipt can be supplied as a substitute for a run.
@@ -86,6 +87,18 @@ and successful evidence inspection with a server-local adjustment to the
 original receipt policy. It covers the reported run only. The factory
 reimplementation of that adjustment requires a fresh Linux run. No claim
 extends to fits, any caller, the whole crate or a distributed binary.
+
+The comparison and branch proofs use `symRunPaths_sound` over the captured
+body. The proof accounts for every valid argument pair and every symbolic
+path. A result of zero can mean exact exhaustion or rejection. Read Fits
+to distinguish them. After a Linux pass run
+
+```sh
+python3 scripts/mutate_roundtrip.py "$work/linux" "$work/negative"
+```
+
+This compares each mutant to the fixed oracle and separately requires an
+audit proof failure on the mutated MIR using unchanged specifications.
 
 ## Extending the pilot
 

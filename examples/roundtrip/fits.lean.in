@@ -1,0 +1,10 @@
+theorem verify : Expected.claim := by
+  have h := finish [(.lit true, .bool test)] rfl
+    (fun x y => .bool (decide (num x ≤ num y))) (by
+      intro x y hx hy p mem _
+      cases mem with
+      | head => exact congrArg Val.bool (cmp x y hx hy)
+      | tail _ h => cases h)
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, h.1, Captured.body_0, rfl, h.2⟩
+
+end Proof

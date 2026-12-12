@@ -24,6 +24,11 @@ def render (target : Target) : String :=
   let y : Word := ⟨"y"⟩
   let total := (sumRule plus x y).code
   let fits := (fitsRule le x y).code
+  let left := remainingRule le (fun a b => ⟨s!"{a.code} - {b.code}"⟩)
+    (fun c t e => Word.mk (match target with
+      | .go => "if " ++ body c.code ++ " { return " ++ t.code ++ " }; return " ++ e.code
+      | .rust => "if " ++ body c.code ++ " { " ++ t.code ++ " } else { " ++ e.code ++ " }"))
+    ⟨"0"⟩ x y
   match target with
   | .go =>
     -- go2lean annotations use mathematical integers, including in the overflow case.
@@ -31,11 +36,13 @@ def render (target : Target) : String :=
     "//lean:ensures result == x + y || result == x - (4294967295 - y) - 1\n" ++
     "func Add(x, y uint32) uint32 { return " ++ body total ++ " }\n\n" ++
     "//lean:ensures result == (x <= y)\n" ++
-    "func Fits(x, y uint32) bool { return " ++ body fits ++ " }\n"
+    "func Fits(x, y uint32) bool { return " ++ body fits ++ " }\n" ++
+    "func Remaining(x, y uint32) uint32 { " ++ left.code ++ " }\n"
   | .rust =>
     -- This fixture intentionally targets -C overflow-checks=no.
     "pub fn add(x: u32, y: u32) -> u32 { " ++ body total ++ " }\n" ++
-    "pub fn fits(x: u32, y: u32) -> bool { " ++ body fits ++ " }\n"
+    "pub fn fits(x: u32, y: u32) -> bool { " ++ body fits ++ " }\n" ++
+    "pub fn remaining(x: u32, y: u32) -> u32 { " ++ left.code ++ " }\n"
 
 def vectors : List UInt32 :=
   [0, 1, 2, 65535, 65536, 2147483647, 2147483648, 4294967294, 4294967295]
@@ -51,4 +58,5 @@ def main : IO Unit := do
     for y in vectors do
       let total := sumRule (· + ·) x y
       let fits := fitsRule (fun a b => decide (a ≤ b)) x y
-      IO.println s!"{x} {y} {total} {fits}"
+      let left := remainingRule (fun a b => decide (a ≤ b)) (· - ·) cond 0 x y
+      IO.println s!"{x} {y} {total} {fits} {left}"

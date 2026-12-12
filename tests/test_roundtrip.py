@@ -108,3 +108,15 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rt.check_receipt(self.receipt, self.out)
                 (self.out / name).write_text(name)
+
+    def test_no_cross_target_receipt(self):
+        for name in ("fits", "remaining"):
+            with self.assertRaisesRegex(ValueError, "different MIR scope"):
+                rt.check_receipt(self.receipt, self.out, name)
+
+    def test_missing_evidence(self):
+        for key in ("request_sha256", "audit", "selected", "sources"):
+            receipt = dict(self.receipt)
+            del receipt[key]
+            with self.assertRaises(KeyError):
+                rt.check_receipt(receipt, self.out)
