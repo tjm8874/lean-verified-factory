@@ -1,4 +1,4 @@
-"""Model-only all-field equality and direct native comparisons of the division helper."""
+"""Model alignment and direct native comparisons of the division helper."""
 
 import argparse
 import json
@@ -10,6 +10,12 @@ from pathlib import Path
 from check_roundtrip import FOUNDATION, require, run, sha
 from check_vram import REV
 from vram_proof import UNITS, template
+
+
+def write_solver(out):
+    layer = next(line for line in template("LayerSpec").splitlines() if line.startswith("def layers "))
+    source = template("Solver").replace("-- LAYERS", layer)
+    (out / "Solver.lean").write_text(source)
 
 
 def model(repo, out):
@@ -26,9 +32,7 @@ def model(repo, out):
         (out / file.with_suffix(".log")).write_text(
             run(out, "lean", "-o", file.with_suffix(".olean"), file, env=env)
         )
-    layer = next(line for line in template("LayerSpec").splitlines() if line.startswith("def layers "))
-    source = template("Solver").replace("-- LAYERS", layer)
-    (out / "Solver.lean").write_text(source)
+    write_solver(out)
     log = run(out, "lean", "Solver.lean", env=env)
     (out / "solver.log").write_text(log)
     theorems = {}
@@ -83,24 +87,49 @@ def compiler_mir(repo, out):
     return digest
 
 
-def inline_bridge(out):
-    """Check the exact receipt spec against the pinned LeanSonic model under Anneal Lean."""
+def bridge(source, out, folder, artifacts=None):
+    """Check solver alignment, linking the original unit theorem when supplied."""
     pin = Path(shutil.which("rustc")).parents[2]
-    env = dict(os.environ, LEAN_PATH=f"{out}:{pin}/share/anneal/prebuilt/lib")
+    for src in (source / "LeanSonic").rglob("*.lean"):
+        dest = out / src.relative_to(source)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src, dest)
+    write_solver(out)
+    library = artifacts / "lean-lib" if artifacts else pin / "share/anneal/prebuilt/lib"
+    env = dict(os.environ, LEAN_PATH=f"{out}:{library}")
     lean = pin / "lean/bin/lean"
+
+    def compile_module(module):
+        src = out / (module + ".lean")
+        log = run(out, lean, "-M12288", "-o", module + ".olean", module + ".lean", env=env)
+        src.with_suffix(".log").write_text(log)
+        return log
+
+    def audit(log, name):
+        marker = f"'Bridge.{name}' depends on axioms: ["
+        require(log.count(marker) == 1 and
+                set(log.split(marker)[1].split("]")[0].split(", ")) <= FOUNDATION, log)
+
+    # Keep 4.35 objects apart from the model's standalone 4.36 run.
     for name in ("Spec", "Bridge"):
-        shutil.copy(UNITS / "solver" / (name + ".lean"), out)
+        shutil.copy(UNITS / folder / (name + ".lean"), out)
     for module in ("LeanSonic/Axioms", "LeanSonic/Proofs/VramAdmission",
                    "LeanSonic/Generated/VramAdmissionRustModel",
-                   "LeanSonic/Proofs/VramAdmissionRefinement", "Solver", "Spec", "Bridge"):
-        src = out / (module + ".lean")
-        # Keep 4.35 objects apart from the model's standalone 4.36 run.
-        log = run(out, lean, "-M8192", "-o", module + ".olean", module + ".lean", env=env)
-        src.with_suffix(".log").write_text(log)
-    marker = "'Bridge.align' depends on axioms: ["
-    require(log.count(marker) == 1 and
-            set(log.split(marker)[1].split("]")[0].split(", ")) <= FOUNDATION, log)
-    return {"spec": sha(out / "Spec.lean"), "alignment": sha(out / "Bridge.lean")}
+                   "LeanSonic/Proofs/VramAdmissionRefinement", "Solver", "Spec"):
+        compile_module(module)
+    audit(compile_module("Bridge"), "align")
+    result = {"spec": sha(out / "Spec.lean"), "alignment": sha(out / "Bridge.lean")}
+    if artifacts:
+        require(result["spec"] == sha(artifacts / "authored/Spec.lean"), "different solver spec")
+    if folder == "live" and artifacts:
+        # This client consequence is outside the receipt. Use its exact proof and MIR.
+        for path in ("capture/Captured.lean", "generated/Expected.lean", "authored/Proof.lean"):
+            shutil.copy(artifacts / path, out)
+            compile_module(Path(path).stem)
+        shutil.copy(UNITS / folder / "Client.lean", out)
+        audit(compile_module("Client"), "original")
+        result["original"] = sha(out / "Client.lean")
+    return result
 
 
 def compare(repo, out):
@@ -171,13 +200,7 @@ def main():
         "rows": compare(repo, out),
     }
     result["rustc_solver_body_sha256"] = compiler_mir(repo, out)
-    bridge = out / "bridge"
-    for src in (out / "LeanSonic").rglob("*.lean"):
-        dest = bridge / src.relative_to(out)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(src, dest)
-    shutil.copy(out / "Solver.lean", bridge)
-    result["inline_spec"] = inline_bridge(bridge)
+    result["inline_spec"] = bridge(out, out / "bridge", "solver")
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     with (out / "SHA256SUMS").open("x") as log:
         for file in sorted(out.rglob("*")):

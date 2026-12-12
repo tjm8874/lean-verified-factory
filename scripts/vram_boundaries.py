@@ -59,4 +59,15 @@ def boundaries(out):
     require(diff == [(1, "A 3 0 1 0 1", "A 0 3 1 0 1")], "None branch drift")
     source.write_text(original)
     require(native(live, data) == expected, "restore None branch")
-    return {"rows": len(expected), "none_to_zero": diff, "restored": True}
+    # Equality is accepted by the full solver even though memory_plan_fits is strict.
+    test = "full_vram_unembed <= free_vram_bytes"
+    require(original.count(test) == 1, "unexpected full-placement comparison")
+    source.write_text(original.replace(test, test.replace("<=", "<")))
+    shutil.copy(source, live / "full.txt")
+    actual = native(live, data)
+    (live / "native.txt").rename(live / "full-mismatch.txt")
+    full = [(i, x, y) for i, (x, y) in enumerate(zip(expected, actual, strict=True)) if x != y]
+    require([i for i, _, _ in full] == [3, 9, 11], "full-placement equality drift")
+    source.write_text(original)
+    require(native(live, data) == expected, "restore full-placement equality")
+    return {"rows": len(expected), "none_to_zero": diff, "full_strict": full, "restored": True}

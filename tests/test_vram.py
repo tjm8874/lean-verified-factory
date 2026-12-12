@@ -59,3 +59,59 @@ class UnitScopeTests(unittest.TestCase):
         receipts["inline/solve_vram_plan"]["status"] = "proof_failed"
         with self.assertRaises(ValueError):
             units.missing_units(captures, receipts)
+
+
+class NativeSolverTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest = {
+            "configuration": {},
+            "unsupported": [],
+            "program": {
+                "scope": {"kind": "selected_unit", "roots": ["vram_admission::solve_vram_plan"]},
+                "mir_profile_version": 2,
+                "bodies": [{"identity": "rust-path-v1::" + name, "blocks": [{}]}
+                           for name in units.SOLVER_BODIES["live"]],
+            },
+        }
+
+    def test_all_bodies_required(self):
+        units.check_solver_capture(self.manifest, "live")
+        bodies = self.manifest["program"]["bodies"]
+        bodies[-1]["is_external"] = True
+        with self.assertRaises(ValueError):
+            units.check_solver_capture(self.manifest, "live")
+        bodies.pop()
+        with self.assertRaises(ValueError):
+            units.check_solver_capture(self.manifest, "live")
+
+    def test_reject_stubs_and_wrong_scope(self):
+        self.manifest["configuration"]["assumed_stubs"] = ["max_fit_layers"]
+        with self.assertRaises(ValueError):
+            units.check_solver_capture(self.manifest, "live")
+        self.manifest["configuration"].clear()
+        self.manifest["program"]["scope"]["roots"] = ["solve_vram_plan"]
+        with self.assertRaises(ValueError):
+            units.check_solver_capture(self.manifest, "live")
+
+    def test_mismatched_helper(self):
+        self.manifest["program"]["bodies"][-1]["identity"] = "rust-path-v1::guarded::max_fit_layers"
+        with self.assertRaises(ValueError):
+            units.check_solver_capture(self.manifest, "live")
+
+    def test_incomplete_extension_configuration(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(units.extension.configured(None), (None, None))
+        for option in ("VRAM_ANNEAL_BIN", "VRAM_ANNEAL_EXTENSION"):
+            with self.subTest(option=option), patch.dict("os.environ", {option: "only"}, clear=True):
+                with self.assertRaises(ValueError):
+                    units.extension.configured(None)
+
+    def test_replay_counts(self):
+        data = {"synthetic": {"B": 972, "A": 653, "R": 447, "U": 540}, "measured": [""] * 4,
+                "mutations": {"equal": [20], "double": [117], "resident": [272]}}
+        units.check_regression(2616, data)
+        with self.assertRaises(ValueError):
+            units.check_regression(2615, data)
+        data["mutations"]["resident"] = [0]
+        with self.assertRaises(ValueError):
+            units.check_regression(2616, data)

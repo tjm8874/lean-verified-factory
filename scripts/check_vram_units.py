@@ -1,4 +1,8 @@
-"""Run pinned Anneal V2 proofs without replacing the #20 baseline."""
+"""Run Anneal V2 proofs without replacing the #20 baseline.
+
+The pin reproduces the checked_div failure. To recheck all ten units on one
+experimental model, set VRAM_ANNEAL_EXTENSION and VRAM_ANNEAL_BIN together.
+"""
 
 import argparse
 import json
@@ -8,8 +12,10 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import vram_extension as extension
 from check_roundtrip import anneal, require, run, sha, write_request
 from check_vram import EX, capture, native, prepare, replay
+from check_vram_solver import bridge
 from vram_boundaries import boundaries
 from vram_proof import UNITS, planner, single
 
@@ -33,6 +39,40 @@ EXPECTED = {
     "saturating_mul/saturating_mul",
     "saturating_add/saturating_add",
 }
+
+
+SOLVER_BODIES = {
+    "live": [
+        "vram_admission::solve_vram_plan",
+        "vram_admission::ModelFootprint::kv_mode_supported",
+        "vram_admission::ModelFootprint::kv_footprint_bytes",
+        "vram_admission::ModelFootprint::plan_bytes",
+        "vram_admission::ModelFootprint::unembed_vram_bytes",
+        "vram_admission::max_fit_layers",
+    ],
+    "inline": ["solve_vram_plan", "sat", "leaf::within", "leaf::strict", "leaf::room"],
+}
+
+
+def check_solver_capture(manifest, side):
+    program = manifest["program"]
+    bodies = program["bodies"]
+    require(
+        program["mir_profile_version"] == 2
+        and program["scope"] == {"kind": "selected_unit", "roots": [SOLVER_BODIES[side][0]]}
+        and [b["identity"] for b in bodies] == ["rust-path-v1::" + n for n in SOLVER_BODIES[side]]
+        and all(b["blocks"] and not b.get("is_external") for b in bodies)
+        and not manifest.get("unsupported")
+        and not manifest["configuration"].get("assumed_stubs"),
+        "changed solver scope, external body or unsupported operation",
+    )
+
+
+def check_regression(rows, execution):
+    require(rows == 2616 and len(execution["measured"]) == 4
+            and sum(execution["synthetic"].values()) == 2612
+            and {k: v[0] for k, v in execution["mutations"].items()}
+            == {"equal": 20, "double": 117, "resident": 272}, "replay coverage changed")
 
 
 def missing_units(captures, proofs):
@@ -92,6 +132,11 @@ def stage(out, side, fn):
     root = "generated.rs" if side == "inline" else "lib.rs"
     selected = "vram_admission::" + fn if side in ("live", "guarded") else fn
     write_request(unit, selected, root, files)
+    if side == "live" and fn == SOLVER:
+        for module in ("Spec.lean", "Proof.lean"):
+            shutil.copy(UNITS / "live" / module, unit)
+        # Its independent capture is checked below using the exported extended library.
+        return unit, selected, files
     status = capture(unit, root, files, selected)
     require(status[0] == 0, str(status))
     pin = Path(shutil.which("rustc")).parents[2]
@@ -139,46 +184,45 @@ set_option maxRecDepth 8000
     return unit, selected, files
 
 
-def verify(job):
+def verify(job, bins, identity):
     unit, selected, files = job
-    r = anneal(unit, Path(os.environ["ANNEAL_DIR"]), selected, v2_sources=files)
-    fn = unit.name
-    require(
-        sha(unit / fn / "Captured.lean") == sha(unit / "mir/capture/Captured.lean"), "different capture"
-    )
-    return {
-        "status": r["status"],
-        "theorem": r["audit"]["canonicalRoot"],
-        "axioms": r["audit"]["axioms"],
-        "kernels": r["audit"]["kernelsPassed"],
-        "receipt": sha(unit / "anneal.json"),
-    }
+    independent = unit / unit.name / "Captured.lean"
+    if bins is None:
+        result = anneal(unit, Path(os.environ["ANNEAL_DIR"]), selected, v2_sources=files)
+    else:
+        result = extension.verify(unit, bins, identity)
+        require(result["scope"]["roots"] == [selected] and
+                result["configuration"]["declared_source_files"] == files, "request drift")
+        if selected == "vram_admission::" + SOLVER:
+            pin = Path(shutil.which("rustc")).parents[2]
+            ext = unit / "independent"
+            extension.admit(ext, unit, SOLVER, bins / "anneal-rustc-capture", pin,
+                            unit / "mir/lean-lib", 6)
+            independent = ext / SOLVER / "Captured.lean"
+    require(sha(independent) == sha(unit / "mir/capture/Captured.lean"), "different capture")
+    if unit.name == SOLVER:
+        manifest = json.loads((unit / "mir/capture/capture.json").read_text())
+        check_solver_capture(manifest, unit.parent.name)
+    return extension.evidence(result, unit)
 
 
-def mutant(out, fn, change):
+def mutant(out, fn, change, bins=None):
     unit = out / "negative" / change
     unit.mkdir(parents=True)
     clean = out / "units/live" / fn
     for f in [*clean.glob("*.rs"), clean / "request.json", clean / "Spec.lean", clean / "Proof.lean"]:
         shutil.copy(f, unit)
-    shutil.copy(out / change / "mutated.txt", unit / "vram_admission.rs")
+    alt = {"none": "boundaries/live/mutated.txt", "full": "boundaries/live/full.txt"}
+    shutil.copy(out / alt.get(change, change + "/mutated.txt"), unit / "vram_admission.rs")
+    require(sha(unit / "vram_admission.rs") != sha(clean / "vram_admission.rs"), "no mutation")
+    cmd = extension.command(unit, bins) if bins else [
+        "cargo", "run", "--locked", "-p", "cargo-anneal", "--", "verify",
+        "--request", unit / "request.json", "--receipt-out", unit / "anneal.json",
+        "--artifacts", unit / "mir",
+    ]
     p = subprocess.run(
-        [
-            "cargo",
-            "run",
-            "--locked",
-            "-p",
-            "cargo-anneal",
-            "--",
-            "verify",
-            "--request",
-            unit / "request.json",
-            "--receipt-out",
-            unit / "anneal.json",
-            "--artifacts",
-            unit / "mir",
-        ],
-        cwd=os.environ["ANNEAL_DIR"],
+        cmd,
+        cwd=unit if bins else os.environ["ANNEAL_DIR"],
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -186,13 +230,14 @@ def mutant(out, fn, change):
     )
     (unit / "anneal.log").write_text(p.stdout)
     r = json.loads((unit / "anneal.json").read_text())
+    detail = r.get("detail", "")
     require(
         p.returncode == 1
         and r["status"] == "proof_failed"
         and r["phase"] == "audit"
-        and "Proof.lean" in r["detail"]
-        and "heartbeat" not in r["detail"].lower()
-        and "timeout" not in r["detail"].lower()
+        and "Proof.lean" in detail
+        and not any(word in detail.lower() for word in ("heartbeat", "timeout", "stack overflow", "memory limit"))
+        and (fn != SOLVER or "Application type mismatch" in detail)
         and (unit / "mir/capture/Captured.lean").exists(),
         change,
     )
@@ -208,16 +253,19 @@ def main():
     a = p.parse_args()
     out = a.out.resolve()
     out.mkdir()
+    bins, identity = extension.configured(out)
     for name in ("snapshot.json", "probe.rs"):
         shutil.copy(EX / name, out)
     baseline = prepare(out, a.repo.resolve())
     execution = replay(out)
     rows = variants(out)
+    check_regression(rows, execution)
     additional = boundaries(out)
-    jobs = {}
-    captures = {}
+    jobs, captures, bridges = {}, {}, {}
+    if bins:
+        jobs["live/" + SOLVER] = stage(out, "live", SOLVER)
     for side, functions in [
-        ("inline", [BUDGET, FITS, SOLVER]),
+        ("inline", [SOLVER, BUDGET, FITS]),
         ("live", [BUDGET, FITS]),
         ("guarded", [LAYERS, SOLVER]),
         *((op, [op]) for op in OPS),
@@ -228,30 +276,37 @@ def main():
             captures[key] = "typed"
             if fn != SOLVER or side == "inline":
                 jobs[key] = job
-    captures["live/" + SOLVER] = baseline["live/" + SOLVER][1]
-    require(
-        captures["live/" + SOLVER] == "unsupported"
-        and captures["inline/" + SOLVER] == "typed"
-        and captures["guarded/" + SOLVER] == "typed",
-        "solver capture scope changed",
-    )
+    failures = {"double": BUDGET, "equal": FITS}
+    if bins:
+        failures.update(resident=SOLVER, none=SOLVER, full=SOLVER)
     with ThreadPoolExecutor(max_workers=a.jobs) as pool:
-        proofs = dict(zip(jobs, pool.map(verify, jobs.values()), strict=True))
-        negatives = dict(
-            zip(
-                ("double", "equal"),
-                pool.map(lambda pair: mutant(out, *pair), [(BUDGET, "double"), (FITS, "equal")]),
-                strict=True,
-            )
-        )
+        results = pool.map(lambda job: verify(job, bins, identity), jobs.values())
+        proofs = dict(zip(jobs, results, strict=True))
+        failed = pool.map(lambda k: mutant(out, failures[k], k, bins), failures)
+        negatives = dict(zip(failures, failed, strict=True))
+    admission = ["inline/" + SOLVER, "guarded/" + SOLVER]
+    if bins:
+        require(set(proofs) == EXPECTED | {"live/" + SOLVER}, "expected ten units")
+        captures["live/" + SOLVER] = "typed"
+        admission.append("live/" + SOLVER)
+        for side, folder in (("inline", "solver"), ("live", "live")):
+            unit = out / "units" / side / SOLVER
+            bridges[side] = bridge(out / "spec", out / "bridges" / side, folder, unit / "mir")
+            require(bridges[side]["spec"] == sha(unit / "Spec.lean"), "different solver specification")
+    else:
+        captures["live/" + SOLVER] = baseline["live/" + SOLVER][1]
+        require(captures["live/" + SOLVER] == "unsupported", "pinned solver capture changed")
     missing = missing_units(captures, proofs)
     result = {
-        "scope": "partial: generated solver verified, live solver missing",
+        "scope": "partial: generated solver verified, live solver missing" if missing else
+                 "all ten selected units verified under the checked_div extension",
+        "extension": identity,
+        "bridges": bridges,
         "baseline": baseline,
         "captures": captures,
         "proofs": proofs,
         "missing": missing,
-        "static_admission": ["inline/" + SOLVER, "guarded/" + SOLVER],
+        "static_admission": admission,
         "execution": execution,
         "variant_rows_per_build": rows,
         "additional": additional,

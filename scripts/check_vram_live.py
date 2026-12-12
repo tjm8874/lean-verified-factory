@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from check_roundtrip import FOUNDATION, require, run, sha
-from check_vram_division import MODEL, PATCH
+from vram_extension import MODEL, PATCH
 from check_vram_units import LAYERS, SOLVER
 from vram_proof import UNITS
 
