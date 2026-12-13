@@ -111,3 +111,16 @@ python3 "$tool" score --study study.json --study-sha256 "$STUDY_SHA256" \
 | 実運用の負担 | 同じ入力と環境で変更前後の検査を交互に実行し、初回と再実行それぞれで、必要な全処理が終わるまでの所要時間の中央値が10%増以内か確認する。通常の変更を繰り返し止めないかも確認する |
 
 試験に使った問題、結果を見て調整した問題、公開例は80件に数えません。判断が難しい例も集計開始後に分母から外しません。実運用への移行は [Issue #31](https://github.com/tjm8874/lean-verified-factory/issues/31) で別に判断します。
+
+## ローカルで全テストを並行実行する
+
+`scripts/run_factory_tests.py` はリポジトリ直下から実行する任意の検査です。Lean 4.36、OpenSSH、[LoopGuards の固定版](../examples/lean-design/README.md)など、統合試験の依存先を用意した環境で使います。
+
+```sh
+work=$(mktemp -d)
+git -C "$LEANREIN" show 8aeb0214366919c35316c56360e1371b1e602084:spec/LeanRein/LoopGuards.lean > "$work/LoopGuards.lean"
+export FACTORY_LOOPGUARDS="$work/LoopGuards.lean"
+python3 -B scripts/run_factory_tests.py --jobs 4
+```
+
+`check_all_gates.sh` の Gate 3 で使う場合は `DIFF_TEST_CMD='python3 -B scripts/run_factory_tests.py --jobs 4'` を設定します。テスト ID は標準の `unittest` で探索し、別プロセスで実行した全 ID と照合します。失敗・スキップ・重複・漏れがあれば終了値は1です。テンポラリディレクトリを個別に作る二つの Lean 統合試験クラスだけをメソッド単位に分けます。ほかはモジュールごとに実行します。ガードの変異試験は全テストが完了した後で実行してください。既定の CI コマンドは変更しません。
