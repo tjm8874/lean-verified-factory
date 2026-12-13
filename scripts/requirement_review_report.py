@@ -80,6 +80,20 @@ def comparison(case, report):
     ), previous
 
 
+def attribution(case, report, formal):
+    """Only a one-to-one predicate link supports a unit-level comparison."""
+    if formal in ("not_checked", "caller_pending"):
+        return formal
+    rules = report["trace"]["basis"]["rules"]
+    predicates = {
+        uid for uid, role in rules[case["rule"]].items() if role == "predicate"
+    }
+    linked = {rid for rid, links in rules.items() if case["unit"] in links}
+    if predicates == {case["unit"]} and linked == {case["rule"]}:
+        return "unit"
+    return "rule_only"
+
+
 def score(study, labels, machine=None, prior=None):
     cases = {case["id"]: case for case in study["cases"]}
     require(
@@ -108,6 +122,7 @@ def score(study, labels, machine=None, prior=None):
     rows = {}
     for key, case in cases.items():
         formal, previous = comparison(case, reports.get(key))
+        scope = attribution(case, reports.get(key), formal)
         same = {field: case[field] for field in ("domain", "family", "unit", "rule")}
         status = "no_prior" if prior is None else "new"
         previous_label = None
@@ -120,13 +135,16 @@ def score(study, labels, machine=None, prior=None):
             )
             previous_label = old["semantic_review"]
             status = "unchanged" if previous_label == labels[key] else "changed"
-        comparable = formal in COMPARABLE and labels[key] in COMPARABLE
+        comparable = (
+            scope == "unit" and formal in COMPARABLE and labels[key] in COMPARABLE
+        )
         rows[key] = {
             **same,
             "source_sha256": case["source_sha256"],
             "semantic_review": labels[key],
             "gold": case["gold"],
             "formal_delta": formal,
+            "machine_scope": scope,
             "previous_delta": previous,
             "review_change": status,
             "prior_rating": previous_label,
@@ -158,7 +176,12 @@ def score(study, labels, machine=None, prior=None):
             }
             for d in DOMAINS
         },
-        "machine": dict(Counter(r["formal_delta"] for r in rows.values())),
+        "machine": dict(
+            Counter(
+                "rule_only" if r["machine_scope"] == "rule_only" else r["formal_delta"]
+                for r in rows.values()
+            )
+        ),
         "machine_disagreements": sum(
             r["machine_agrees"] is False for r in rows.values()
         ),

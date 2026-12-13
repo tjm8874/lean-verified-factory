@@ -195,6 +195,25 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(summary["review_change"], {"changed": 1, "unchanged": 2})
         self.assertEqual(summary["false_alarms_on_equal"], 1)
         self.assertEqual(summary["machine"]["not_checked"], 2)
+        for rules in (
+            {"R01": {"U01": "predicate", "U03": "predicate", "U02": "caller"}},
+            {"R01": {"U01": "predicate"}, "R02": {"U01": "predicate"}},
+        ):
+            trace["basis"]["rules"] = rules
+            first["basis_sha256"] = trace["basis_sha256"] = digest(
+                encoded(trace["basis"])
+            )
+            report = scoring.score(study, votes, machine, before)
+            case = report["cases"]["C001"]
+            self.assertEqual(
+                (case["machine_scope"], case["formal_delta"]), ("rule_only", "weaker")
+            )
+            self.assertIsNone(case["machine_agrees"])
+            for k in ("machine_disagreements", "machine_comparable"):
+                self.assertEqual(report["summary"][k], 0)
+            self.assertEqual(report["summary"]["machine"]["rule_only"], 1)
+        trace["basis"]["rules"] = {"R01": {"U01": "predicate"}}
+        first["basis_sha256"] = trace["basis_sha256"] = digest(encoded(trace["basis"]))
         trace["basis"]["rules"]["R01"]["U01"] = "caller"
         with self.assertRaises(ValueError):
             run()
