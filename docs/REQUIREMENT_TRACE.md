@@ -88,3 +88,5 @@ python3 "$F/scripts/check_requirement_trace.py" check \
 ```
 
 削除・改名・追加、同名での本体変更、入力ファイルや検査範囲の変更は終了コード1で報告します。意味を保った編集でも入力が変わると `recheck` になります。意図した変更は差を確認してから新しい版に署名します。原文や署名の不一致では、秘密を含み得る詳細を表示しません。
+
+署名した基準を [許可条件の比較](SPEC_DELTA.md) に使う場合は、承認した版に対する `check` に `--export-basis reference.json` を指定します。原文の意図との照合は [独立評価](REQUIREMENT_REVIEW.md) で別に記録します。

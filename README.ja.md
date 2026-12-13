@@ -81,6 +81,10 @@ python3 -B scripts/lean_design.py check retry-guide
 
 [許可条件の比較](docs/SPEC_DELTA.md)では、`python3 scripts/lean_design.py diff v1 v2 --allow-result true --out changes` で、新たに許可・拒否される入力と Lean の証明を設計書からたどれます。前版との比較と、台帳で確認した基準との比較を分けて表示します。
 
+### 人の意図とのずれを独立に調べる
+
+[独立評価の手順](docs/REQUIREMENT_REVIEW.md)に沿って、Lean を読んだ担当の説明と、原文に照らした別担当の判断を別々に確定します。機械判定を開示するのは両方の署名を確認した後です。`python3 -B examples/requirement-review/demo.py` は架空の例を使います。判定結果は報告専用です。
+
 ### Lean → Go → Lean の巡回検証
 
 [セットアップと実行手順](docs/GO_ROUNDTRIP.md) に沿って、Lean から生成した Go を再び Lean に変換し、元の規則との等価性を証明できます。基礎演算、予約処理、LeanRein の予算・認可判定と台帳更新が対象です。`--ssot` を指定すると、LeanRein の外部送信と承認に関わる6関数も検証し、Lean、Go、SQLite の判定を1,130件照合します。Rust ツールチェーンや GPU は不要です。
