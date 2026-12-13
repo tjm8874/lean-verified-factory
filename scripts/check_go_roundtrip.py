@@ -113,6 +113,9 @@ def main():
         p.error("--reference needs --repo at the default pinned revision")
     if args.ssot and (not args.repo or args.reference or args.revision in (None, PIN)):
         p.error("--ssot needs --repo and --revision HEAD or a commit containing LeanRein #162 and #167")
+    # Read independent manifests before the run can create its own files with the same names.
+    shared_input = args.shared.read_text() if args.shared else None
+    cuda_input = args.cuda_expected.read_text() if args.cuda_expected else None
     configure(offline=True)
     revision = resolve_revision(args.repo, args.revision)
     if args.ssot:
@@ -132,12 +135,12 @@ def main():
               flush=True)
     files = shared_files(report)
     report["shared_sha256"] = manifest(out, "shared.sha256", files)
-    if args.shared:
-        report["shared_matches"] = check_shared(args.shared.read_text(), files)
+    if shared_input is not None:
+        report["shared_matches"] = check_shared(shared_input, files)
     expected = expected_files(report, out)
     report["expected_sha256"] = manifest(out, "expected.sha256", expected)
-    if args.cuda_expected:
-        report["cuda_expected_matches"] = check_shared(args.cuda_expected.read_text(), expected)
+    if cuda_input is not None:
+        report["cuda_expected_matches"] = check_shared(cuda_input, expected)
     if revision:
         report["leanrein"] = rein.verify(args.repo, revision, lib, out / "leanrein")
         print("LeanRein", revision, "passed, Store restored", flush=True)

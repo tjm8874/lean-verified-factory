@@ -95,6 +95,17 @@ class GoRoundtripTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 driver.check_shared(bad, files)
 
+    def test_manifest_cannot_compare_the_run_with_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "evidence"
+            for flag, name in (("--shared", "shared.sha256"), ("--cuda-expected", "expected.sha256")):
+                args = ["check", "--out", str(out), flag, str(out / name)]
+                with patch.object(sys, "argv", args), patch.object(driver, "configure") as configure, \
+                        self.assertRaises(FileNotFoundError):
+                    driver.main()
+                configure.assert_not_called()
+                self.assertFalse(out.exists())
+
     def test_axioms_missing_duplicate_and_unapproved(self):
         good = "'goal' does not depend on any axioms\n"
         standard = "'goal' depends on axioms: [propext, Quot.sound]"

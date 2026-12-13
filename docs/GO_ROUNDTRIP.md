@@ -60,10 +60,11 @@ python3 -B scripts/setup_go_roundtrip.py --repo "$LR" --revision "$rev"
 python3 -B scripts/check_go_roundtrip.py --repo "$LR" --revision "$rev" --ssot --out "$work/full"
 ```
 
-1. LeanRein の生成器を2回実行します。`machines_gen.go`、`constants_gen.go`、`db/schema.sql` 末尾の生成部分が、2回とも指定コミットとバイト単位で一致することを確認します。
-2. 生成した Go を複製先に置き、抽出したモデルを LeanRein に保存されたモデルと照合します。[6つの定理](../examples/leanrein/ssot/Bridge.lean) は Go の任意のバイト列と各引数の型の全域を対象とします。対話承認ではリスクの値と証明データの長さを `Int64` のまま扱い、しきい値の比較も検証します。
-3. LeanRein の Store テスト5件を実行します。外部送信の接続・準備・更新は336、108、52件、承認の権限・対話・委任は90、384、160件です。Lean の判定、Go の実行結果、SQLite の受理・拒否を比較します。承認の権限と委任は INSERT と UPDATE、対話承認は INSERT を照合します。
-4. Go の6関数を一つずつ変更し、対象の証明と Go・SQLite の実行比較がともに失敗することを確認します。続いて承認の UPDATE トリガーだけを無効にし、実行比較で検出します。変更を戻した後、再抽出、証明、実行比較をやり直します。
+1. `lean --src-deps` で `SSOTIr`、`Emit`、`OracleCli` から読み込む LeanRein のソースをたどり、依存先から順にコンパイルします。必要なファイルがない場合や、読み込みが循環する場合は検証を中止します。
+2. LeanRein の生成器を2回実行します。`machines_gen.go`、`constants_gen.go`、`db/schema.sql` 末尾の生成部分が、2回とも指定コミットとバイト単位で一致することを確認します。
+3. 生成した Go を複製先に置き、抽出したモデルを LeanRein に保存されたモデルと照合します。[6つの定理](../examples/leanrein/ssot/Bridge.lean) は Go の任意のバイト列と各引数の型の全域を対象とします。対話承認ではリスクの値と証明データの長さを `Int64` のまま扱い、しきい値の比較も検証します。
+4. LeanRein の Store テスト5件を実行します。外部送信の接続・準備・更新は336、108、52件、承認の権限・対話・委任は90、384、160件です。Lean の判定、Go の実行結果、SQLite の受理・拒否を比較します。承認の権限と委任は INSERT と UPDATE、対話承認は INSERT を照合します。
+5. Go の6関数を一つずつ変更し、対象の証明と Go・SQLite の実行比較がともに失敗することを確認します。続いて承認の UPDATE トリガーだけを無効にし、実行比較で検出します。変更を戻した後、再抽出、証明、実行比較をやり直します。
 
 `ssot/baseline/` と `ssot/restored/` に Lean が受け取った入力と回答が残ります。入力行を並べ替えた SHA-256 で、件数が同じまま入力が入れ替わる変更も検出します。LeanRein 側で対象範囲を広げる際は、差分と両方の判定の有無を確認してから [入力の固定値](../scripts/go_ssot.py) を更新してください。
 
@@ -88,5 +89,12 @@ python3 -B scripts/check_go_roundtrip.py --repo "$LR" --revision "$rev" --ssot -
 - [CUDA 側](https://github.com/tjm8874/lean-verified-factory/issues/23) の `expected.sha256` は `--cuda-expected ファイル名` で指定します。基礎演算と予約処理の `vectors.txt`、再試行4ステップの `retry.txt` の3点を照合します。どちらの照合表も毎回出力されます。サーバーで使った入力と期待値を照合しても、Mac 側の `rust_mir` と `cuda` は `not_run` のままです。
 - モジュール不足なら、同じ `--repo` と `--revision` で準備をやり直します。既にツールチェーンとモジュールがある場合は、準備時に `--offline` を追加できます。検証時は Go の自動取得を無効にします。OS の通信制限は別途設定してください。
 - SDK を自前で管理する場合は、Go2Lean v0.5.0 の CLI を PATH に置き、`--go-lib` に `Go2Lean.olean` の親ディレクトリを指定します。この場合、SDK の `ready.json` は使いません。
+
+照合表は検証を始める前に読み込みます。[リリース](https://github.com/tjm8874/lean-verified-factory/releases) から入手した `shared.sha256` と `expected.sha256` を使う場合は、出力先とは別のディレクトリに保存してください。
+
+```sh
+python3 -B scripts/check_go_roundtrip.py --repo "$LR" --revision "$rev" --ssot \
+  --shared shared.sha256 --cuda-expected expected.sha256 --out "$(mktemp -d)/compared"
+```
 
 出力には LeanRein のソースやログが含まれます。[Issue](https://github.com/tjm8874/lean-verified-factory/issues) には対象コミット、ツールの版、失敗箇所、個人パスなどを除いた最小限の再現手順を添えてください。
