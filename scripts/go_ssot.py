@@ -8,9 +8,7 @@ from go_leanrein import EX, LIVE, archive, check_live_model, mutated
 from go_roundtrip import (audit_axioms, compile_lean, environment, extract, hashes, prove, require,
                           run, sha)
 
-MODULES = ("SSOTIr", "Constants", "ApprovalAcl", "ConfigSchema", "ClientSurface", "CapabilityRouter",
-           "SQLSchemaSSOT", "AgentLoop", "BudgetLedger", "SessionRun", "OracleKernel", "SQLTriggerSpec",
-           "StatefulConformance", "RelationalSqlSpec")
+ROOTS = ("LeanRein/SSOTIr.lean", "LeanRein/Emit.lean", "LeanRein/OracleCli.lean")
 EMIT = {"machines_gen.go": "--emit-go-machines", "constants_gen.go": "--emit-go-constants",
         "triggers.sql": "--emit-sql-triggers"}
 MARKER = b"-- BEGIN LEAN-GENERATED SSOT TRIGGERS"
@@ -39,6 +37,43 @@ CHANGES = {
     "delegated": ('allowedActions == "merge_and_release"', 'allowedActions == "omitted"'),
 }
 NAMES = tuple("Factory." + name for name in CHANGES)
+
+
+def spec_sources(spec, lib):
+    """Ask Lean for direct imports, then emit each local source once in dependency order."""
+    spec = spec.resolve()
+    env = dict(environment(spec, lib), LEAN_SRC_PATH=str(spec))
+    ordered = {}
+    visiting = set()
+
+    def visit(name):
+        if name in ordered:
+            return
+        require(name not in visiting, f"cyclic LeanRein import: {name}")
+        require(name.startswith("LeanRein/") and name.endswith(".lean") and (spec / name).is_file(),
+                f"missing or unsupported LeanRein dependency: {name}")
+        visiting.add(name)
+        for line in run(spec, "lean", "--src-deps", name, env=env).splitlines():
+            dependency = (spec / line).resolve()
+            if dependency.is_relative_to(spec):
+                visit(dependency.relative_to(spec).as_posix())
+        visiting.remove(name)
+        ordered[name] = None
+
+    for root in ROOTS:
+        visit(root)
+    return list(ordered)
+
+
+def build_spec(src, d, lib):
+    spec = src / "spec"
+    inputs = spec_sources(spec, lib)
+    for name in inputs:
+        target = d / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(spec / name, target)
+        compile_lean(d, lib, name.removesuffix(".lean"))
+    return inputs
 
 
 def sync_generated(src, d):
@@ -132,11 +167,9 @@ def go_negative(src, d, lib, label, old, new):
     with mutated(path, lines[0], lines[0].replace(old, new)):
         shutil.copyfile(path, trial / "machines_gen.go")
         shutil.copyfile(d / "Bridge.lean", trial / "Bridge.lean")
-        (trial / "LeanRein").mkdir()
-        shutil.copyfile(d / "LeanRein/SSOTIr.olean", trial / "LeanRein/SSOTIr.olean")
         extract(trial, lib, src / "internal/policy", "Live")
         require(sha(trial / LIVE) != sha(d / LIVE), f"{label} not extracted")
-        failure = run(trial, "lean", "Bridge.lean", env=environment(trial, lib),
+        failure = run(trial, "lean", "Bridge.lean", env=environment(trial, lib, d),
                       expected=1, output=trial / "proof.log")
         reject_proof(failure, target)
         reject_runtime(store_tests(src, d, lib, trial, [test], 1), test, label)
@@ -158,12 +191,7 @@ def sql_negative(src, d, lib):
 def verify(repo, revision, lib, d):
     d.mkdir()
     src = archive(repo, revision, d)
-    (d / "LeanRein").mkdir()
-    inputs = ["LeanRein/" + name + ".lean" for name in (*MODULES, "Emit", "OracleCli")]
-    for name in inputs:
-        shutil.copyfile(src / "spec" / name, d / name)
-    for name in MODULES:
-        compile_lean(d, lib, "LeanRein/" + name)
+    inputs = build_spec(src, d, lib)
     regenerate(d, lib)
     sync_generated(src, d)
     shutil.copyfile(EX / "ssot/Bridge.lean", d / "Bridge.lean")

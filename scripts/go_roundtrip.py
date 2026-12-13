@@ -82,8 +82,8 @@ def use_sdk(sdk):
     return sdk / LIB
 
 
-def environment(d, lib):
-    return dict(os.environ, LEAN_PATH=os.pathsep.join((str(d), str(lib))))
+def environment(d, lib, *imports):
+    return dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, (d, *imports, lib))))
 
 
 def compile_lean(d, lib, module):
