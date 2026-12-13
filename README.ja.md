@@ -44,7 +44,7 @@
 
 ### Lean → Go → Lean の巡回検証
 
-[セットアップと実行手順](docs/GO_ROUNDTRIP.md) に沿って、Lean から生成した Go を再び Lean に変換し、元の規則との等価性を証明できます。基礎演算と予約処理に加え、LeanRein の予算・認可判定と台帳更新も検証できます。Rust ツールチェーンや GPU は不要です。
+[セットアップと実行手順](docs/GO_ROUNDTRIP.md) に沿って、Lean から生成した Go を再び Lean に変換し、元の規則との等価性を証明できます。基礎演算、予約処理、LeanRein の予算・認可判定と台帳更新が対象です。`--ssot` を指定すると、LeanRein の外部送信と承認に関わる6関数も検証し、Lean、Go、SQLite の判定を1,130件照合します。Rust ツールチェーンや GPU は不要です。
 
 ### 任意のリポジトリで 5 Machine Gates を実行
 ```bash

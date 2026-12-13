@@ -12,6 +12,7 @@ import sys
 import go_examples as examples
 import go_leanrein as rein
 import go_roundtrip
+import go_ssot as ssot
 from go_roundtrip import (LOCK, PIN, ROOT, SDK, configure, require, resolve_revision, run, sha,
                           use_sdk, validate_sdk)
 
@@ -37,6 +38,25 @@ def shared_files(report):
         for name in names:
             result[f"{stage}/{name}"] = report[stage]["sha256"][name]
     return result
+
+
+def expected_files(report, out):
+    """Match the server's numeric retry format, including every input and output."""
+    trace = report["reservation"]["retry_steps"]
+    require(len(trace) == 4, "missing retry steps")
+    numeric = {"true": "1", "false": "0"}
+    lines = [" ".join(numeric.get(v, v) for v in (key + " " + row).split()) for key, row in trace]
+    retry = out / "retry.txt"
+    retry.write_text("\n".join(lines) + "\n")
+    return {"roundtrip/vectors.txt": report["roundtrip"]["sha256"]["vectors.txt"],
+            "reservation/vectors.txt": report["reservation"]["sha256"]["vectors.txt"],
+            "retry.txt": sha(retry)}
+
+
+def manifest(out, name, files):
+    path = out / name
+    path.write_text("".join(f"{digest}  {file}\n" for file, digest in files.items()))
+    return sha(path)
 
 
 def check_shared(text, files):
@@ -66,7 +86,7 @@ def toolchain(out, lib):
 
 def factory():
     info = {"version": json.loads((ROOT / "plugin.json").read_text())["version"]}
-    files = [Path(__file__), *(Path(m.__file__) for m in (examples, rein, go_roundtrip)),
+    files = [Path(__file__), *(Path(m.__file__) for m in (examples, rein, go_roundtrip, ssot)),
              LOCK / "expected.json"]
     info["sources"] = {p.relative_to(ROOT).as_posix(): sha(p) for p in files}
     if (ROOT / ".git").exists():
@@ -84,13 +104,21 @@ def main():
     sdk.add_argument("--sdk", type=Path, default=SDK, help="prepared by setup_go_roundtrip.py")
     sdk.add_argument("--go-lib", type=Path, help="external Go2Lean.olean directory, CLI on PATH")
     p.add_argument("--reference", action="store_true", help="require all 25 pinned Go artifacts")
+    p.add_argument("--ssot", action="store_true", help="regenerate and verify LeanRein #162/#167 policies")
     p.add_argument("--shared", type=Path, help="require all 12 files from the server's shared.sha256")
+    p.add_argument("--cuda-expected", type=Path, help="compare the server's 3 expected.sha256 entries")
     p.add_argument("--out", type=Path, required=True, help="new evidence directory")
     args = p.parse_args()
     if args.reference and (not args.repo or args.revision not in (None, PIN)):
         p.error("--reference needs --repo at the default pinned revision")
+    if args.ssot and (not args.repo or args.reference or args.revision in (None, PIN)):
+        p.error("--ssot needs --repo and --revision HEAD or a commit containing LeanRein #162 and #167")
     configure(offline=True)
     revision = resolve_revision(args.repo, args.revision)
+    if args.ssot:
+        for name in ("spec/LeanRein/SSOTIr.lean", *ssot.STORE_SOURCES):
+            require(run(args.repo, "git", "ls-tree", "--name-only", revision, "--", name).strip() == name,
+                    f"--ssot needs {name} at {revision}")
     lib = args.go_lib.resolve() if args.go_lib else use_sdk(args.sdk.resolve())
     out = args.out.resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -103,22 +131,29 @@ def main():
         print(name, result["native_vectors"], "matched, mutations detected", len(result["mutations"]),
               flush=True)
     files = shared_files(report)
-    manifest = out / "shared.sha256"
-    manifest.write_text("".join(f"{digest}  {path}\n" for path, digest in files.items()))
-    report["shared_sha256"] = sha(manifest)
+    report["shared_sha256"] = manifest(out, "shared.sha256", files)
     if args.shared:
         report["shared_matches"] = check_shared(args.shared.read_text(), files)
+    expected = expected_files(report, out)
+    report["expected_sha256"] = manifest(out, "expected.sha256", expected)
+    if args.cuda_expected:
+        report["cuda_expected_matches"] = check_shared(args.cuda_expected.read_text(), expected)
     if revision:
         report["leanrein"] = rein.verify(args.repo, revision, lib, out / "leanrein")
         print("LeanRein", revision, "passed, Store restored", flush=True)
     if args.reference:
-        expected = json.loads((LOCK / "expected.json").read_text())
-        report["reference_matches"] = reference_check(report, expected)
+        report["reference_matches"] = reference_check(report, json.loads((LOCK / "expected.json").read_text()))
+    if args.ssot:
+        report["ssot"] = ssot.verify(args.repo, revision, lib, out / "ssot")
+        print("LeanRein SSOT", report["ssot"]["native_vectors"], "matched, mutations detected",
+              len(report["ssot"]["mutations"]), flush=True)
     require(tools == toolchain(out, lib), "toolchain changed during verification")
     if not args.go_lib:
         validate_sdk(args.sdk.resolve())
     require(report["factory"] == factory(), "Factory revision or working tree status changed")
     stages = [report[name] for _, name, _ in STAGES if name in report]
+    if args.ssot:
+        stages.append(report["ssot"])
     report["totals"] = {
         "theorems": sum(len(r["axioms"]) for r in stages),
         "native_vectors": sum(r.get("native_vectors", 0) + r.get("budget_vectors", 0)
