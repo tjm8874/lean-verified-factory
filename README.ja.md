@@ -8,6 +8,8 @@
 
 [English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein 手戻り・Regression 要因分析](examples/leansonic-vs-leanrein-rework-analysis.md) · [Go・Rust 往復検証の試作](examples/roundtrip/README.md)
 
+**[ロードマップ](ROADMAP.md) · 継続的要件定義**　LeanSonic と LeanRein の論文・新知見リサーチを起点に、既存の仕様や運用記録と照合し、合意した要求を Lean 正本へ反映する計画です。[最初の試作](docs/CONTINUOUS_REQUIREMENTS.md)では、調査結果と見直すべき要求の対応を読み取り専用で報告します。
+
 [VRAM 配置の実機検証 #20](examples/vram/README.md) では、Anneal に `usize::checked_div` を追加した実験版で、LeanSonic の原版と生成版の `solve_vram_plan` を含む全10件の V2 証明が通りました。原版はソースを変更せず、有効な64ビット入力ごとに Lean 仕様どおりの正常復帰と呼び出し元メモリの保存を証明しました。拡張前の固定版では9件が通り、原版の MIR 取得が未対応です。
 
 ---
