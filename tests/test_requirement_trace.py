@@ -102,8 +102,13 @@ class TraceTests(unittest.TestCase):
         self.assertNotEqual(self.evidence["map_sha256"], record["map_sha256"])
 
     def test_independent_scope_and_dependencies(self):
+        with self.assertRaises(ValueError):
+            trace.inventory_check({**self.inv, "repository": "invalid"})
         for key in ("scope_sha256", "exporter_sha256", "toolchain", "repository"):
-            candidate = {**self.inv, key: "b" * 64}
+            candidate = {
+                **self.inv,
+                key: "test/other" if key == "repository" else "b" * 64,
+            }
             self.assertEqual(
                 trace.compare(self.evidence, candidate, "1" * 40)["status"], "FAIL"
             )
