@@ -26,13 +26,14 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
-from check_lean_axioms import strip_lean_comments
+from check_lean_axioms import lean_module_names, strip_lean_comments
+from check_theorem_locks import mutation_scope
 
 DECL_START_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_.']+)"
+    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.']+)"
 )
 ANY_TOP_DECL_RE = re.compile(
     r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|local|scoped)\s+)*"
@@ -129,11 +130,17 @@ partial def inspectTheoremExpr (declName : Name) (ty : Expr) : MetaM Unit := do
 open Lean in
 #eval show MetaM Unit from do
   let env ← getEnv
-  for (declName, info) in env.constants.map₂.toList do
-    if declName.isInternal then continue
-    match info with
-    | .thmInfo ti => inspectTheoremExpr declName ti.type
-    | _ => pure ()
+  -- The stdin environment's local map contains our helpers, not the imported theorems.
+  for mod in #[{module_names}] do
+    let some idx := env.getModuleIdx? mod | throwError "Missing module {{mod}}"
+    let decls := env.header.moduleData[idx.toNat]!.constants
+    let mut checked := 0
+    for info in decls do
+      if info.name.isInternal then continue
+      if let .thmInfo ti := info then
+        inspectTheoremExpr info.name ti.type
+        checked := checked + 1
+    IO.println s!"ENV_JUNK_MODULE:{{decls.size}}:{{checked}}:{{mod}}"
   IO.println "ENV_JUNK_SCAN_DONE"
 """
 
@@ -449,8 +456,7 @@ def lint_proof_modularity(
                 block.pop()
             proof_lines = len(block)
             theorems_measured += 1
-            if proof_lines > max_observed_lines:
-                max_observed_lines = proof_lines
+            max_observed_lines = max(max_observed_lines, proof_lines)
 
             if proof_lines > max_proof_lines:
                 findings.append({
@@ -466,8 +472,7 @@ def lint_proof_modularity(
             for ln, txt in block:
                 if txt.strip():
                     indent = len(txt) - len(txt.lstrip(" "))
-                    if indent > max_indent:
-                        max_indent = indent
+                    max_indent = max(max_indent, indent)
                 if not simp_star_line and UNBOUNDED_SIMP_STAR_RE.search(txt):
                     simp_star_line = ln
 
@@ -541,7 +546,7 @@ def lint_lean_dir(
                 full_decl = " ".join(decl_buf)
                 sig = full_decl.split(":=", 1)[0]
                 sig_after_name = re.sub(
-                    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+[A-Za-z0-9_.']+\s*",
+                    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+[\w.']+\s*",
                     "",
                     sig,
                 )
@@ -638,46 +643,91 @@ def parse_env_scan_output(stdout: str) -> dict:
     }
 
 
+def _scan_counts(stdout: str, names: list[str], root: Path) -> dict:
+    records = [s for s in stdout.splitlines() if s.startswith("ENV_")]
+    if not records or records[-1] != "ENV_JUNK_SCAN_DONE" or records.count("ENV_JUNK_SCAN_DONE") != 1:
+        raise ValueError("Expected one terminal ENV_JUNK_SCAN_DONE marker")
+    counts = {}
+    for line in records[:-1]:
+        if re.fullmatch(r"ENV_(JUNK_CANDIDATE|VACUOUS|UNGUARDED):.+::.+", line):
+            continue
+        match = re.fullmatch(r"ENV_JUNK_MODULE:([0-9]{1,12}):([0-9]{1,12}):(.+)", line)
+        if not match:
+            raise ValueError(f"Malformed scan record: {line[:120]}")
+        decls, checked = map(int, match.group(1, 2))
+        module = match.group(3)
+        if module in counts or checked > decls:
+            raise ValueError(f"Duplicate or inconsistent counts for {module}")
+        # A definitions-only module is legitimate. A stale/empty .olean for a
+        # file containing a theorem must not be mistaken for such a module.
+        source = root.joinpath(*module.split(".")).with_suffix(".lean")
+        if module in names and source.is_file():
+            lines = strip_lean_comments(source.read_text(encoding="utf-8"))
+            expected = sum(bool(DECL_START_RE.match(text)) for _, text in lines)
+            if checked < expected:
+                raise ValueError(f"{module}: checked {checked} theorems, expected at least {expected}")
+        counts[module] = {"declarations": decls, "theorems": checked}
+    if not any(c["declarations"] for c in counts.values()):
+        raise ValueError("No declarations found in the selected modules")
+    if list(counts) != names:
+        raise ValueError("Missing or unexpected module counts")
+    return counts
+
+
 def run_env_junk_scan(root: Path, modules: list[str]) -> dict:
-    """MetaM Expr AST scan via `lake env lean --stdin`."""
-    if not modules:
-        for fp in sorted(root.rglob("*.lean")):
-            if ".lake" in fp.parts or fp.name == "lakefile.lean":
-                continue
-            modules.append(".".join(fp.relative_to(root).with_suffix("").parts))
-    if not modules:
-        return {"status": "FAIL", "detail": "No Lean modules found"}
-    script = ENV_JUNK_LEAN_TEMPLATE.format(imports="\n".join(f"import {m}" for m in modules))
+    """Check all selected compiled modules and verify that the scan actually ran."""
     try:
-        proc = subprocess.run(["lake", "env", "lean", "--stdin"], input=script, cwd=str(root), capture_output=True, text=True, timeout=300)
-    except FileNotFoundError:
-        return {"status": "FAIL", "detail": "`lake` binary not found on PATH"}
+        names = lean_module_names(root, modules)
+        if not names:
+            raise ValueError("No Lean modules found")
+        script = ENV_JUNK_LEAN_TEMPLATE.format(
+            imports="\n".join(f"import {m}" for m in names.values()),
+            module_names=", ".join("`" + m for m in names.values()),
+        )
+        proc = subprocess.run(
+            ["lake", "env", "lean", "--stdin"], input=script, cwd=root,
+            capture_output=True, text=True, check=False, timeout=300,
+        )
+        if proc.returncode:
+            raise ValueError(f"Lean scan failed ({proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}")
+        counts = _scan_counts(proc.stdout, list(names), root)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {"status": "FAIL", "detail": str(exc)}
     parsed = parse_env_scan_output(proc.stdout)
-    has_env_violations = bool(parsed["env_vacuous"] or parsed["env_unguarded"])
     return {
-        "status": "PASS" if (proc.returncode == 0 and not has_env_violations) else "FAIL",
-        "modules_checked": len(modules),
+        "status": "FAIL" if parsed["env_vacuous"] or parsed["env_unguarded"] else "PASS",
+        "modules_checked": len(counts),
+        "declarations_checked": sum(c["declarations"] for c in counts.values()),
+        "theorems_checked": sum(c["theorems"] for c in counts.values()),
+        "modules_without_theorems": [m for m, c in counts.items() if not c["theorems"]],
+        "module_counts": counts,
         **parsed,
-        "stderr": proc.stderr[-400:] if proc.returncode != 0 else "",
+        "stderr": proc.stderr[-400:],
     }
 
 
-def generate_premise_mutants(lean_text: str, target_theorems: set[str] | None = None) -> list[dict]:
+def generate_premise_mutants(
+    lean_text: str, target_theorems: set[str] | None = None, *, selected: list[str] | None = None,
+) -> list[dict]:
     """Generate premise-drop mutants by removing one proposition guard binder at a time from theorems."""
     mutants: list[dict] = []
     # Match single- or multi-line `theorem/lemma <name> <binders> : <concl> :=`
     decl_re = re.compile(
-        r"(?m)^([ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_.']+)\s*)(.*?)(:=)",
+        r"(?m)^([ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.']+)\s*)(.*?)(:=)",
         re.DOTALL,
     )
     prop_guard_re = re.compile(r"(<=|≤|>=|≥|<|>|=|!=|≠|\bNeZero\b|\bFalse\b)")
 
-    for m in decl_re.finditer(lean_text):
+    # Keep original offsets so a mutation deletes only the selected binder.
+    clean = "\n".join(line for _, line in strip_lean_comments(lean_text, preserve_columns=True))
+    for m in decl_re.finditer(clean):
         thm_name = m.group(2)
-        if target_theorems and thm_name not in target_theorems:
+        if target_theorems is not None and thm_name not in target_theorems:
             continue
+        if selected is not None:
+            selected.append(thm_name)
         sig = m.group(3)
-        hyps, concl = _split_hypotheses_and_conclusion(sig)
+        hyps, _ = _split_hypotheses_and_conclusion(sig)
         # Find parenthesized binders in `hyps` with spans
         i = 0
         n = len(hyps)
@@ -694,9 +744,8 @@ def generate_premise_mutants(lean_text: str, target_theorems: set[str] | None = 
                     i += 1
                 binder_text = hyps[start:i]
                 if ":" in binder_text and prop_guard_re.search(binder_text.split(":", 1)[1]):
-                    mutated_hyps = (hyps[:start] + hyps[i:]).replace("  ", " ")
-                    mutated_sig = mutated_hyps + ":" + concl
-                    mutated_source = lean_text[: m.start(3)] + mutated_sig + lean_text[m.end(3) :]
+                    pos = m.start(3)
+                    mutated_source = lean_text[:pos + start] + lean_text[pos + i:]
                     mutants.append({
                         "theorem": thm_name,
                         "dropped_premise": binder_text.strip(),
@@ -707,72 +756,63 @@ def generate_premise_mutants(lean_text: str, target_theorems: set[str] | None = 
     return mutants
 
 
+def _lean_proves(source: str, cwd: Path) -> bool:
+    proc = subprocess.run(
+        ["lake", "env", "lean", "--stdin"], input=source, cwd=cwd, capture_output=True,
+        text=True, timeout=120, check=False,
+    )
+    if proc.returncode == 0:
+        return True
+    if proc.returncode == 1 and re.search(r"^<stdin>:\d+:\d+: error", proc.stdout, re.MULTILINE):
+        return False
+    raise ValueError(f"Lean did not check the file: {(proc.stderr or proc.stdout)[-400:]}")
+
+
 def run_spec_premise_mutation(
     root: Path,
     locks_file: Path | None = None,
     check_fn: Callable[[str, Path], bool] | None = None,
 ) -> dict:
-    """Spec Premise Mutation Testing: drop one guard hypothesis at a time; a surviving mutant flags a dead premise."""
-    target_theorems: set[str] | None = None
-    if locks_file and locks_file.is_file():
-        lock_data = json.loads(locks_file.read_text(encoding="utf-8"))
-        if isinstance(lock_data, dict):
-            theorems_map = lock_data.get("theorems", lock_data)
-            if isinstance(theorems_map, dict):
-                target_theorems = set(theorems_map.keys())
-            elif isinstance(theorems_map, list):
-                target_theorems = {str(x.get("name", x)) if isinstance(x, dict) else str(x) for x in theorems_map}
-
-    def _default_lean_check(source: str, cwd: Path) -> bool:
-        proc = subprocess.run(
-            ["lake", "env", "lean", "--stdin"],
-            input=source,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        return proc.returncode == 0
-
-    checker = check_fn or _default_lean_check
-    killed = 0
-    survived = 0
+    """Run each selected guard deletion, reporting missing targets and uncovered theorems."""
+    checker = check_fn or _lean_proves
+    selected: list[str] = []
     results: list[dict] = []
-
-    for fp in sorted(root.rglob("*.lean")):
-        if ".lake" in fp.parts or fp.name == "lakefile.lean":
-            continue
-        rel = fp.relative_to(root).as_posix()
-        src = fp.read_text(encoding="utf-8", errors="replace")
-        for mut in generate_premise_mutants(src, target_theorems):
-            try:
-                passed_without_premise = checker(mut["mutated_source"], root)
-            except FileNotFoundError:
-                return {"status": "FAIL", "detail": "`lake` binary not found on PATH", "killed": 0, "survived": 0, "mutants": []}
-            if passed_without_premise:
-                survived += 1
+    eligible: set[str] = set()
+    error = ""
+    try:
+        targets = mutation_scope(root, locks_file) if locks_file is not None else None
+        for fp in sorted(root.rglob("*.lean")):
+            if ".lake" in fp.parts or fp.name == "lakefile.lean":
+                continue
+            rel = fp.relative_to(root).as_posix()
+            src = fp.read_text(encoding="utf-8")
+            mutations = generate_premise_mutants(src, targets, selected=selected)
+            if not mutations:
+                continue
+            if not checker(src, root):
+                raise ValueError(f"Unmodified file does not compile: {rel}")
+            for mut in mutations:
+                eligible.add(mut["theorem"])
+                survived = checker(mut["mutated_source"], root)
                 results.append({
-                    "file": rel,
-                    "theorem": mut["theorem"],
+                    "file": rel, "theorem": mut["theorem"],
                     "dropped_premise": mut["dropped_premise"],
-                    "outcome": "SURVIVED",
-                    "detail": "proof still succeeded after removing premise — dead or redundant hypothesis",
+                    "outcome": "SURVIVED" if survived else "KILLED",
                 })
-            else:
-                killed += 1
-                results.append({
-                    "file": rel,
-                    "theorem": mut["theorem"],
-                    "dropped_premise": mut["dropped_premise"],
-                    "outcome": "KILLED",
-                })
-
+        if targets is not None:
+            missing = targets.difference(selected)
+            if missing or len(selected) != len(targets):
+                raise ValueError(f"Unmatched or ambiguous lock targets: {sorted(missing)}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        error = str(exc) or type(exc).__name__
+    survivors = sum(r["outcome"] == "SURVIVED" for r in results)
+    status = "FAIL" if error or survivors else ("PASS" if results else "NOT_APPLICABLE")
     return {
-        "status": "PASS" if survived == 0 else "FAIL",
-        "total_mutants": killed + survived,
-        "killed": killed,
-        "survived": survived,
-        "mutants": results,
+        "status": status, "detail": error or ("No supported guard binders" if not results else ""),
+        "theorems_selected": len(selected),
+        "without_supported_guard": sorted(set(selected) - eligible),
+        "total_mutants": len(results), "killed": len(results) - survivors,
+        "survived": survivors, "mutants": results,
     }
 
 
@@ -806,16 +846,31 @@ def main() -> int:
         res["env_check"] = env_res
         if env_res["status"] != "PASS":
             res["status"] = "FAIL"
+            res["violations"] += max(1, len(env_res.get("env_vacuous", [])) + len(env_res.get("env_unguarded", [])))
     if args.spec_mutation:
         mut_res = run_spec_premise_mutation(root, Path(args.locks) if args.locks else None)
         res["spec_mutation"] = mut_res
-        if mut_res["status"] != "PASS":
+        if mut_res["status"] == "FAIL":
             res["status"] = "FAIL"
+            res["violations"] += max(1, mut_res["survived"])
 
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         mod = res["modularity"]
+        if args.env_check:
+            print(f"ENV CHECK {env_res['status']}: {env_res.get('theorems_checked', 0)} theorems, "
+                  f"modules without theorems={env_res.get('modules_without_theorems', [])} {env_res.get('detail', '')}")
+            for key in ("env_vacuous", "env_unguarded"):
+                for finding in env_res.get(key, []):
+                    print(f"  [{key}] {finding['theorem']} {finding.get('detail', finding.get('const'))}")
+        if args.spec_mutation:
+            print(f"SPEC MUTATION {mut_res['status']}: selected={mut_res['theorems_selected']}, "
+                  f"tested={mut_res['total_mutants']}, killed={mut_res['killed']}, "
+                  f"survived={mut_res['survived']} {mut_res['detail']}")
+            for item in mut_res["mutants"]:
+                if item["outcome"] == "SURVIVED":
+                    print(f"  [SURVIVED] {item['file']} {item['theorem']} {item['dropped_premise']}")
         if res["status"] == "PASS":
             print(
                 f"SPEC FAITHFULNESS PASS ({res['theorems_scanned']} theorems in {res['files_scanned']} files, "

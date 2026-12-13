@@ -89,6 +89,10 @@ DIFF_TEST_CMD="cargo test --release" \
 ./scripts/check_all_gates.sh
 ```
 
+Gate 1 でコンパイル済みの定理の型も調べるには `LEAN_ENV_SPEC_AUDIT=1` を追加します。`lake build` が必要です。検査した宣言数・定理数と、定理がないモジュールは `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` で確認できます。
+
+定理の前提を一つずつ取り除いて証明を試すには `LEAN_SPEC_MUTATION=1` を指定します。`THEOREM_LOCKS_FILE` に `scripts/check_theorem_locks.py spec --generate --locks theorem_locks.json` で作ったファイルを渡すと、記録済みの定理だけを調べます。ロックは承認した版で作り、候補の検査中に作り直さないでください。削除しても証明が通る前提は `SURVIVED`、対応する形式の前提がなければ `NOT_APPLICABLE` と表示します。削除後のビルド失敗だけでは、元の要求に合っているかは判断できません。
+
 ### スキル・モデル変更の効果を定量評価
 ```bash
 python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl

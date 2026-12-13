@@ -62,7 +62,7 @@ open Lean in
 """
 
 
-def strip_lean_comments(text: str) -> list[tuple[int, str]]:
+def strip_lean_comments(text: str, *, preserve_columns: bool = False) -> list[tuple[int, str]]:
     """Strip `--` line comments and nested `/- ... -/` block comments while preserving line numbers."""
     out: list[tuple[int, str]] = []
     depth = 0
@@ -72,17 +72,25 @@ def strip_lean_comments(text: str) -> list[tuple[int, str]]:
         buf: list[str] = []
         while i < n:
             if depth == 0 and raw[i:i + 2] == "--":
+                if preserve_columns:
+                    buf.append(" " * (n - i))
                 break
             if raw[i:i + 2] == "/-":
+                if preserve_columns:
+                    buf.append("  ")
                 depth += 1
                 i += 2
                 continue
             if depth > 0 and raw[i:i + 2] == "-/":
+                if preserve_columns:
+                    buf.append("  ")
                 depth -= 1
                 i += 2
                 continue
             if depth == 0:
                 buf.append(raw[i])
+            elif preserve_columns:
+                buf.append(" ")
             i += 1
         out.append((lineno, "".join(buf)))
     return out
@@ -132,25 +140,31 @@ def audit_lean_dir(
     }
 
 
-def run_env_axiom_audit(root: Path, modules: list[str]) -> dict:
-    """Run Lean 4 environment-level `collectAxioms` audit across compiled modules."""
+def lean_module_names(root: Path, modules: list[str]) -> dict[str, str]:
+    """Map selected module names to safe Lean identifiers for imports and name literals."""
     if not modules:
-        # Infer top-level module names from .lean files under root
-        for fp in sorted(root.rglob("*.lean")):
-            if ".lake" in fp.parts or fp.name == "lakefile.lean":
-                continue
-            mod = ".".join(fp.relative_to(root).with_suffix("").parts)
-            modules.append(mod)
-    if not modules:
-        return {"status": "FAIL", "violations": 1, "findings": [{"rule": "env_no_modules", "detail": "No Lean modules found to import"}]}
-
-    # Quote each identifier in both positions, including module names that are Lean keywords.
-    names = []
+        modules = [
+            ".".join(fp.relative_to(root).with_suffix("").parts)
+            for fp in sorted(root.rglob("*.lean"))
+            if ".lake" not in fp.parts and fp.name != "lakefile.lean"
+        ]
+    names = {}
     for mod in dict.fromkeys(modules):
         if not mod.isprintable() or "«" in mod or "»" in mod or not all(mod.split(".")):
-            return {"status": "FAIL", "violations": 1,
-                    "findings": [{"rule": "env_module_name", "detail": repr(mod)}]}
-        names.append(".".join(f"«{part}»" for part in mod.split(".")))
+            raise ValueError(f"Invalid Lean module name: {mod!r}")
+        names[mod] = ".".join(f"«{part}»" for part in mod.split("."))
+    return names
+
+
+def run_env_axiom_audit(root: Path, modules: list[str]) -> dict:
+    """Run Lean 4 environment-level `collectAxioms` audit across compiled modules."""
+    try:
+        names = lean_module_names(root, modules).values()
+    except ValueError as exc:
+        return {"status": "FAIL", "violations": 1,
+                "findings": [{"rule": "env_module_name", "detail": str(exc)}]}
+    if not names:
+        return {"status": "FAIL", "violations": 1, "findings": [{"rule": "env_no_modules", "detail": "No Lean modules found to import"}]}
     script = ENV_AUDIT_LEAN_TEMPLATE.format(
         imports="\n".join(f"import {m}" for m in names),
         module_names=", ".join("`" + m for m in names),

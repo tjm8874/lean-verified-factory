@@ -119,6 +119,10 @@ DIFF_TEST_CMD="cargo test --release" \
 ./scripts/check_all_gates.sh
 ```
 
+Set `LEAN_ENV_SPEC_AUDIT=1` to inspect compiled theorem types after a successful Lake build. Use `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` for per-module declaration and theorem counts, including modules without theorems.
+
+Set `LEAN_SPEC_MUTATION=1` to test explicit guard binders one deletion at a time. To restrict the scope, generate a lock file on the approved revision with `python3 scripts/check_theorem_locks.py spec --generate --locks theorem_locks.json` and supply it as `THEOREM_LOCKS_FILE` on the candidate. Do not regenerate the baseline during verification. A surviving proof is reported as `SURVIVED`. A selection without supported binders is `NOT_APPLICABLE`. A failed proof after deletion does not establish semantic fidelity.
+
 ### Evaluate Your Own Agent / Skill Changes
 ```bash
 python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl
