@@ -64,6 +64,18 @@ to setup and verification, then add `--reference` to verification for the pinned
 25-file comparison. Use a fresh output path each time. No Rust toolchain or GPU
 is required.
 
+For a LeanRein revision containing #162 and #167, use the same full commit SHA
+for setup and replay. This also regenerates two Go files and the SQLite triggers,
+proves six policy functions against the source Lean IR, and compares another
+1,130 decisions across Lean, compiled Go and SQLite.
+
+```sh
+LR=../LeanRein
+rev=$(git -C "$LR" rev-parse HEAD)
+python3 -B scripts/setup_go_roundtrip.py --repo "$LR" --revision "$rev"
+python3 -B scripts/check_go_roundtrip.py --repo "$LR" --revision "$rev" --ssot --out "$(mktemp -d)/full"
+```
+
 ### Run the 5 Machine Gates in Any Repository
 ```bash
 LEAN_SPEC_DIR=spec \

@@ -13,6 +13,14 @@ NAMES = ("budget_live", "budget_generated", "effect_live", "effect_generated", "
 STORE = ("go", "test", "-mod=readonly", "./internal/store", "-run", "^TestFactoryStore$", "-count=1", "-v")
 POLICY = "internal/policy/budget.go"
 LEDGER = "internal/store/ledger.go"
+LIVE = "Live/Gen/Policy.lean"
+
+
+def check_live_model(src, d, lib):
+    extract(d, lib, src / "internal/policy", "Live")
+    require((d / LIVE).read_text() ==
+            (src / "spec/LeanRein/Gen/Policy.lean").read_text().replace("LeanRein.Policy", "Live.Policy"),
+            "fresh go2lean extraction differs from committed LeanRein model")
 
 
 def archive(repo, revision, d):
@@ -71,10 +79,7 @@ def verify(repo: Path, revision, lib, d):
     extract(d, lib, probe / "policy", "Generated")
 
     def normal(label):
-        extract(d, lib, src / "internal/policy", "Live")
-        require((d / "Live/Gen/Policy.lean").read_text() ==
-                (src / "spec/LeanRein/Gen/Policy.lean").read_text().replace("LeanRein.Policy", "Live.Policy"),
-                "fresh go2lean extraction differs from committed LeanRein model")
+        check_live_model(src, d, lib)
         proof = prove(d, lib, NAMES, NAMES[:4])
         comparison = run(src, "go", "run", "-mod=readonly", "./factoryprobe", data=vectors)
         require(comparison.strip() == f"map[A:{auth} B:{budget}]", "probe counts disagree")
