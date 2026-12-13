@@ -1,0 +1,52 @@
+package main
+
+import (
+	"fmt"
+	gen "github.com/tjm8874/LeanRein/factoryprobe/policy"
+	live "github.com/tjm8874/LeanRein/internal/policy"
+	"io"
+	"strconv"
+)
+
+func main() {
+	if strconv.IntSize != 64 {
+		panic("need Go int64")
+	}
+	counts := map[string]int{}
+	for {
+		var tag string
+		if _, err := fmt.Scan(&tag); err == io.EOF {
+			break
+		} else if err != nil {
+			panic(err)
+		}
+		var want, actual, generated bool
+		switch tag {
+		case "B":
+			var c, u, r int
+			if _, err := fmt.Scan(&c, &u, &r, &want); err != nil {
+				panic(err)
+			}
+			actual = live.AllowProjectBudget(c, u, r)
+			generated = gen.Budget(c, u, r)
+		case "A":
+			var mask int
+			if _, err := fmt.Scan(&mask, &want); err != nil {
+				panic(err)
+			}
+			b := func(n int) bool { return mask&(1<<n) != 0 }
+			actual = live.AllowExternalEffect(b(0), b(1), b(2), b(3), b(4), b(5), b(6))
+			generated = gen.Effect(b(0), b(1), b(2), b(3), b(4), b(5), b(6))
+		default:
+			panic(tag)
+		}
+		if actual != want || generated != want {
+			panic(fmt.Sprint(tag, counts[tag], actual, generated, want))
+		}
+		counts[tag]++
+	}
+	if counts["B"] != 1331 || counts["A"] != 128 {
+		panic(counts)
+	}
+	fmt.Println(counts)
+}

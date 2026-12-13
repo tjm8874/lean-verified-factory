@@ -1,0 +1,15 @@
+package main
+import ("fmt"; "example.org/reservation/policy")
+func step(i Input) Output {
+    if i.State > 2 { return Output{false,i.State,i.Remaining} }
+    ok := policy.Accept(i.State,i.Requested,i.Remaining,i.Auth,i.Commit)
+    return Output{ok,policy.Advance(i.State,ok),policy.Balance(i.Requested,i.Remaining,ok && !i.Commit)}
+}
+func main() {
+    var i Input
+    for {
+        if _,err := fmt.Scan(&i.State,&i.Requested,&i.Remaining,&i.Auth,&i.Commit); err != nil { return }
+        o := step(i)
+        fmt.Println(o.Accepted,o.State,o.Remaining)
+    }
+}

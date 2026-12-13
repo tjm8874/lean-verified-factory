@@ -1,0 +1,33 @@
+{
+  "17": {
+    "Bridge.lean": "adec7443565bdd49417035239938d104eccebba9f80fb9e16a1a5481ef3f19f1",
+    "Emit.lean": "beeaf09653c46cfa415f88b4594d74564e67a0c79f5ba25e2aa2b074003a9ec7",
+    "Factory/Gen/Policy.lean": "4f743262126083a0561f562cf041be46ec398a170499faeba13938e433d31036",
+    "Rules.lean": "8c1c1d630c9ad0229cfeb556a56c1f940b68341bb2d0eb6fb91178afdddcfd57",
+    "policy/policy_gen.go": "f884cea998cf5b1940b1745e9f49de9760cf7aa3f8941e2bbcd70e83cbff604e",
+    "vectors.txt": "35ce33ddb762d2f19206cbf05843eb0e48248e31fe1761ef88f2243ae162cd38"
+  },
+  "18": {
+    "Bridge.lean": "da3ba9c6225f626921e9c2ca87a70e8c2750c46bb27aad6cb662751a5aade34a",
+    "Emit.lean": "059d040f4a0d327b3560ce5cdb828e5c65a50e506092ee94ad5e4e33c2400c43",
+    "Factory/Gen/Policy.lean": "0d2a73f7583890eb13a6b0041fa8fe5d0e12f1cce0eac8228f834af68f9d7d81",
+    "Model.lean": "0be8e67bf26176f674de3b460e1cc41c84fa3c918dbc064afdf2d100a2fb3dac",
+    "Rules.lean": "b34b9b41e4906e2600f843d2b8e2d69ef09361439f47ea12d314e073fc0c2941",
+    "main.go": "4389be89cdb6837ebea41f9c60516ea9763b4072842f1a219d7f91887abd4a9f",
+    "policy/policy_gen.go": "641eb3e0e0f179287ada2d6bf0918e587b936607f02579aa9a2a5ee95c07fd55",
+    "vectors.txt": "b8893dbd7617477a4c6c6c4128e02d120434e0e4bdb5f417511752beadf82684"
+  },
+  "19": {
+    "Bridge.lean": "b9a85af868cb439be0eb1d107e7c794f37484acba2386fc73a4bcf9bc6675648",
+    "Emit.lean": "37a95e892cfa96334a8461fb059dd897252df341bf6363000a06949464eea89d",
+    "Generated/Gen/Policy.lean": "bc63d91463a560a552349f9733240f26b4939da3ae05a63b3dfa6fa44d0aa7de",
+    "Live/Gen/Policy.lean": "0128db10212976a16d0efd1e43bdd8fc691a4e4bd45a3f17a96a86b82ef8bfea",
+    "Rules.lean": "9de2eafc7501e2e770dc971aa4ab89d54e7640efe24f55d665fda62f3cba56ab",
+    "downstream/factoryprobe/policy/policy.go": "ed9a0d53c1ed24c371977ec95065e0733b9df98474779213f57b72a7401854ea",
+    "downstream/internal/policy/budget.go": "1cac69e1b93043c9de766f37bebb5545f15f29a33e804be0ab6dec7e5f799fad",
+    "downstream/internal/policy/policy.go": "e325e721acc986186e98002be94082b9fd1699506f3917fd815332847692e106",
+    "downstream/internal/store/factory_test.go": "887f1ecb5006aca26e39ad9df8db069f166b9b76c2f57f640ab5ed59ceb9c9f4",
+    "downstream/internal/store/ledger.go": "746d02e3e287f057ba2dd96314f49b2fa89b2905364f066d2bfd0bc68916c0a6",
+    "vectors.txt": "bd23cb42e126f747e8393aef4139b517e113f55e4eae0001f6da9a9424cafc6b"
+  }
+}

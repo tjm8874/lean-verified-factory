@@ -1,0 +1,20 @@
+package main
+
+import (
+	"fmt"
+	"io"
+
+	"example.org/roundtrip/policy"
+)
+
+func main() {
+	for {
+		var x, y uint32
+		if _, err := fmt.Scan(&x, &y); err == io.EOF {
+			return
+		} else if err != nil {
+			panic(err)
+		}
+		fmt.Println(policy.Add(x, y), policy.Fits(x, y), policy.Remaining(x, y))
+	}
+}
