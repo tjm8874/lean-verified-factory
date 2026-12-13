@@ -1,0 +1,59 @@
+{
+  "schema": "factory.review.v1",
+  "mode": "development",
+  "reader": "reader",
+  "judge": "judge",
+  "salt": "9d21935aee178e1fd8a43d828e9d63aaa04f9c094aa797b1ed3e8d1589fa69da",
+  "development": {
+    "authors": [
+      "sample-author"
+    ],
+    "families": [
+      "sample-retry"
+    ]
+  },
+  "cases": [
+    {
+      "id": "C001",
+      "domain": "Factory",
+      "author": "sample-author",
+      "family": "sample-retry",
+      "unit": "U01",
+      "rule": "R01",
+      "source_sha256": "4f3851439a3b155a6c891c96218a1b48dc8d7b999bd5d017d2b1ee9a4dffdd6c",
+      "basis_sha256": null,
+      "comparison": null,
+      "lean": "def canRetry (retried : Nat) (temporary : Bool) : Bool :=\n  temporary && decide (retried < 3)\n",
+      "requirement": "一時的な失敗で、再試行済みの回数が3回未満の場合に限って、再試行を許可する。",
+      "gold": "equal"
+    },
+    {
+      "id": "C002",
+      "domain": "Factory",
+      "author": "sample-author",
+      "family": "sample-retry",
+      "unit": "U01",
+      "rule": "R01",
+      "source_sha256": "87d95ecd391c44f15cfa9330586570df5cbbe4c50ab0982cddfa3f5a773c2590",
+      "basis_sha256": null,
+      "comparison": null,
+      "lean": "def canRetry (retried : Nat) (temporary : Bool) : Bool :=\n  temporary && decide (retried < 4)\n",
+      "requirement": "一時的な失敗で、再試行済みの回数が3回未満の場合に限って、再試行を許可する。",
+      "gold": "weaker"
+    },
+    {
+      "id": "C003",
+      "domain": "Factory",
+      "author": "sample-author",
+      "family": "sample-retry",
+      "unit": "U01",
+      "rule": "R01",
+      "source_sha256": "65fc3fa8ddab82256ab37922f171d292adb76aca78ef9c1e91dbd0ecb64626f8",
+      "basis_sha256": null,
+      "comparison": null,
+      "lean": "def canRetry (retried : Nat) (temporary : Bool) : Bool :=\n  temporary && decide (retried < 2)\n",
+      "requirement": "一時的な失敗で、再試行済みの回数が3回未満の場合に限って、再試行を許可する。",
+      "gold": "stronger"
+    }
+  ]
+}
