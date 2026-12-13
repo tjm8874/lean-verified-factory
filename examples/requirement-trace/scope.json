@@ -1,0 +1,6 @@
+{
+  "repository": "tjm8874/lean-verified-factory",
+  "root": "examples/lean-design/retry",
+  "modules": ["Design.lean"],
+  "excluded": {"Equivalence.lean": "自動生成した往復検証用の証明。設計書の check で別途確認する。"}
+}

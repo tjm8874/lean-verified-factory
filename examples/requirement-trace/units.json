@@ -1,0 +1,14 @@
+{
+  "units": [
+    {"id":"U01","message":"request","start":0,"end":52,"role":"predicate","links":[
+      {"rule":"R01","name":"FactoryRules.canRetry","positive":1,"negative":2}]},
+    {"id":"U02","message":"answer:1","start":0,"end":61,"role":"caller","links":[
+      {"rule":"R01","name":"FactoryRules.canRetry","positive":0,"negative":2}]},
+    {"id":"U03","message":"answer:2","start":0,"end":33,"role":"predicate","links":[
+      {"rule":"R01","name":"FactoryRules.canRetry","positive":0,"negative":4}]},
+    {"id":"U04","message":"answer:2","start":33,"end":84,"role":"caller","links":[
+      {"rule":"R01","name":"FactoryRules.canRetry","positive":0,"negative":4}]}
+  ],
+  "omissions": [],
+  "excluded": {}
+}
