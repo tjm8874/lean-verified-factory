@@ -1,0 +1,98 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFactoryStore(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.NowFunc = func() time.Time { return time.Unix(1800000000, 0) }
+	db := st.DB()
+	must := func(q string, args ...any) {
+		t.Helper()
+		if _, e := db.Exec(q, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	count := func(q string, args ...any) int64 {
+		t.Helper()
+		var n int64
+		if e := db.QueryRow(q, args...).Scan(&n); e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	zero, cap := int64(0), int64(100)
+	for _, p := range []struct {
+		id    string
+		limit *int64
+		want  int64
+	}{{"p", &cap, 100}, {"z", &zero, 0}, {"default", nil, 5000000}} {
+		if e := st.BootstrapProject(ctx, BootstrapParams{ProjectID: p.id, RootPath: t.TempDir(), ProjectDailyBudget: p.limit}); e != nil {
+			t.Fatal(e)
+		}
+		if count("SELECT project_daily_budget_micro_usd FROM projects WHERE id=?", p.id) != p.want {
+			t.Fatal("cap mismatch")
+		}
+	}
+	snapshot := func() [3]int64 {
+		return [3]int64{count("SELECT COUNT(*) FROM usage_ledger"), count("SELECT COALESCE(SUM(reserved_micro_usd),0) FROM usage_ledger"), count("SELECT COUNT(*) FROM external_effects")}
+	}
+	reserve := func(id, p string, n int64, allow bool) {
+		t.Helper()
+		before := snapshot()
+		e := st.Reserve6Tier(ctx, ReserveRequest{ReservationID: id, ProjectID: p, PrincipalID: "human:owner", EndpointID: "openrouter", Model: "test", ReserveMicroUSD: n})
+		after := snapshot()
+		if allow {
+			if e != nil || after != [3]int64{before[0] + 1, before[1] + n, before[2]} {
+				t.Fatalf("reserve %s: %v %v", id, e, after)
+			}
+		} else if e == nil || after != before || (n >= 0 && (!errors.Is(e, ErrBudgetExceeded) || !strings.Contains(e.Error(), "project_daily"))) {
+			t.Fatalf("rejected reservation changed outcome %s: %v %v -> %v", id, e, before, after)
+		}
+	}
+	reserve("a", "p", 40, true)
+	reserve("b", "p", 61, false)
+	reserve("c", "p", 60, true)
+	reserve("d", "p", 1, false)
+	reserve("e", "p", 0, true)
+	reserve("neg", "p", -1, false)
+	reserve("z0", "z", 0, true)
+	reserve("z1", "z", 1, false)
+	reserve("default", "default", 1, true)
+	must("UPDATE projects SET project_daily_budget_micro_usd=0 WHERE id='p'")
+	reserve("after", "p", 0, true)
+	reserve("blocked", "p", 1, false)
+	must(`INSERT INTO runs(run_id,session_id,requester_principal_id,billing_project_id,idempotency_key,request_sha256,profile_id,profile_version,tainted,taint_class,status,started_at)
+ VALUES ('r','sess-p','human:owner','p','k','sha','default',1,1,'external','running',1)`)
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("{}")))
+	must(`INSERT INTO approvals(approval_id,project_id,run_id,run_id_audit,requested_by_principal,action_scope,tool_name,side_effect_class,target_resource,canonical_args_hash,command_preview,summary_sha256,risk_score_bps,idle_expires_at,hard_expires_at,status,decided_by_principal,decided_at)
+ VALUES ('ap','p','r','r','human:owner','peer_egress','test','write_external','test',?,'test','test',100,9999999998,9999999999,'approved','human:owner',1)`, hash)
+	for _, tc := range []struct {
+		id, approval, payload string
+		allow                 bool
+	}{{"missing", "", "{}", false}, {"wrong", "ap", "[]", false}, {"ok", "ap", "{}", true}} {
+		before := snapshot()
+		digest, e := st.PreparePeerDispatch(ctx, PeerDispatchSpec{EffectID: tc.id, ProjectID: "p", SessionID: "sess-p", RunID: "r", ConnectorID: "openrouter-grok", TargetPeerID: "agent:or-grok", IdempotencyKey: tc.id, PayloadJSON: tc.payload, ApprovalID: tc.approval})
+		after := snapshot()
+		consumed := count("SELECT COUNT(*) FROM approvals WHERE consumed_by_effect_id IS NOT NULL")
+		if tc.allow {
+			if e != nil || digest != hash || after != [3]int64{before[0], before[1], before[2] + 1} || consumed != 1 || count("SELECT COUNT(*) FROM external_effects WHERE status='prepared' AND effect_id='ok'") != 1 {
+				t.Fatalf("dispatch %v %v", e, after)
+			}
+		} else if e == nil || !strings.Contains(e.Error(), "requires valid matching approval") || after != before || consumed != 0 {
+			t.Fatalf("dispatch guard %s: %v %v", tc.id, e, after)
+		}
+	}
+}

@@ -44,6 +44,26 @@ See [examples/leansonic-case-study.md](examples/leansonic-case-study.md) for the
 ### Install as an Antigravity Plugin
 Copy or symlink this directory into `~/.gemini/config/plugins/lean-verified-factory/`, then enable it on the Customizations page.
 
+### Check Lean → Go → Lean
+
+Use Python 3.12+, Go 1.24+ and elan. The [round-trip guide (Japanese)](docs/GO_ROUNDTRIP.md)
+also covers replay against a trusted LeanRein checkout with 64-bit Go 1.27.5.
+
+```sh
+elan toolchain install leanprover/lean4:v4.36.0
+python3 -B scripts/setup_go_roundtrip.py
+work=$(mktemp -d)
+python3 -B scripts/check_go_roundtrip.py --out "$work/core"
+```
+
+This generates Go twice, extracts the generated functions with Go2Lean v0.5.0,
+checks 16 named theorems with Lean and con-ron, and compares the compiled Go
+programs with 1,361 Lean vectors and four retry steps. Five mutants must fail
+both proof and execution checks. To include LeanRein, add `--repo ../LeanRein`
+to setup and verification, then add `--reference` to verification for the pinned
+25-file comparison. Use a fresh output path each time. No Rust toolchain or GPU
+is required.
+
 ### Run the 5 Machine Gates in Any Repository
 ```bash
 LEAN_SPEC_DIR=spec \
