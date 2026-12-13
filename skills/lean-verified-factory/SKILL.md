@@ -11,6 +11,8 @@ description: >-
 
 Replace vague agent judgment with deterministic code gates. Keep agent discretion strictly to architecture, clean-room synthesis, and root-cause debugging.
 
+For a Japanese request with an ambiguous threshold or exception, use [grill-human](../grill-human/SKILL.md). Agree on concrete examples before generating Lean. Use `scripts/lean_design.py` to recover the decision guide from trusted Lean definitions. The equality proof covers the supported decision function. Keep independent checks of the human interpretation and the deployed implementation.
+
 ## Architecture (7-Layer Stack)
 
 | Layer | Responsibility | Deterministic Tool / Artifact |

@@ -62,6 +62,17 @@ cat "$out/report.json"
 ### Antigravity プラグインとして導入
 本ディレクトリを `~/.gemini/config/plugins/lean-verified-factory/` に配置（またはシンボリックリンク）すると、スキル・ルールが一括で有効化されます。
 
+### 発言から Lean と詳細設計書を作る
+
+[`$grill-human`](skills/grill-human/SKILL.md) は「3回まで再試行したい」といった要望を受け、初回を数えるか、どの失敗なら再試行するかを具体例で尋ねます。確認した日本語の判定文を Lean に変換し、その定義から [Mermaid 付きの詳細設計書](examples/lean-design/retry/guide.md) を生成します。
+
+```sh
+python3 -B scripts/lean_design.py demo --out retry-guide
+python3 -B scripts/lean_design.py check retry-guide
+```
+
+[使い方と検証範囲](examples/lean-design/README.md) には、現行の Lean から修正を始める手順と、設計書の例を選んで図の経路を確認できる HTML 版の作り方もあります。
+
 ### Lean → Go → Lean の巡回検証
 
 [セットアップと実行手順](docs/GO_ROUNDTRIP.md) に沿って、Lean から生成した Go を再び Lean に変換し、元の規則との等価性を証明できます。基礎演算、予約処理、LeanRein の予算・認可判定と台帳更新が対象です。`--ssot` を指定すると、LeanRein の外部送信と承認に関わる6関数も検証し、Lean、Go、SQLite の判定を1,130件照合します。Rust ツールチェーンや GPU は不要です。

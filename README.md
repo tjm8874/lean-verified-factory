@@ -64,6 +64,17 @@ See [examples/leansonic-case-study.md](examples/leansonic-case-study.md) for the
 ### Install as an Antigravity Plugin
 Copy or symlink this directory into `~/.gemini/config/plugins/lean-verified-factory/`, then enable it on the Customizations page.
 
+### Turn a request into a checked design guide
+
+Use [`$grill-human`](skills/grill-human/SKILL.md) to clarify a decision in Japanese. Review the boundaries, exceptions and expected outcomes with the person who made the request. Factory compiles the agreed rules to Lean, reads the typed definitions back, and generates a [Mermaid design guide](examples/lean-design/retry/guide.md). Lean checks that the expression recovered from the printed rules agrees with the original function on every input. The original intent and the meaning of inputs still need human review.
+
+```sh
+python3 -B scripts/lean_design.py demo --out retry-guide
+python3 -B scripts/lean_design.py check retry-guide
+```
+
+The demo uses a fictional interview, Python 3.12+ and Lean 4.36.0 via elan. The [walkthrough in Japanese](examples/lean-design/README.md) covers revisions, supported decisions, and the optional offline HTML viewer.
+
 ### Check Lean → Go → Lean
 
 Use Python 3.12+, Go 1.24+ and elan. The [round-trip guide (Japanese)](docs/GO_ROUNDTRIP.md)

@@ -1,0 +1,210 @@
+{
+  "scope": "LeanRein.LoopGuards",
+  "title": "読み取りと再試行をいつ止めるか",
+  "terms": {
+    "visited": "読み取った行数",
+    "limit": "上限",
+    "overflowed": "オーバーフロー",
+    "attempt": "試行回数",
+    "maxAttempts": "上限",
+    "retryable": "再試行の対象",
+    "stepsWithoutProgress": "進捗のないステップ数",
+    "steps": "進捗のないステップ数",
+    "stallWarn": "警告の基準値",
+    "stallHalt": "停止の基準値",
+    "warned": "警告済み"
+  },
+  "flags": {
+    "overflowed": [
+      "オーバーフローが発生した",
+      "オーバーフローが発生していない"
+    ],
+    "retryable": [
+      "エラーが再試行の対象",
+      "エラーが再試行の対象ではない"
+    ],
+    "warned": [
+      "すでに警告を出した",
+      "まだ警告を出していない"
+    ]
+  },
+  "relations": {
+    "lt": "未満",
+    "le": "以下",
+    "ge": "以上",
+    "gt": "を超える"
+  },
+  "constants": {
+    "maxScanRows": "読み取り行数の上限",
+    "maxRetryAttempts": "試行回数の上限"
+  },
+  "measures": {
+    "scanMeasure": "残りの行数",
+    "retryMeasure": "残りの試行回数"
+  },
+  "rules": [
+    {
+      "id": "01",
+      "name": "canContinueBoundedScan",
+      "topic": "通常の読み取り",
+      "question": "次の行に進めるか",
+      "args": [
+        "visited",
+        "limit"
+      ],
+      "outcomes": {
+        "true": "次の行に進める",
+        "false": "次の行に進めない"
+      },
+      "examples": [
+        [
+          99999,
+          "$maxScanRows"
+        ],
+        [
+          100000,
+          "$maxScanRows"
+        ],
+        [
+          100001,
+          "$maxScanRows"
+        ],
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "02",
+      "name": "canContinueProgressScan",
+      "topic": "集計中の読み取り",
+      "question": "オーバーフローが起きても読み進めるか",
+      "args": [
+        "visited",
+        "limit",
+        "overflowed"
+      ],
+      "outcomes": {
+        "true": "次の行に進める",
+        "false": "次の行に進めない"
+      },
+      "examples": [
+        [
+          1,
+          3,
+          false
+        ],
+        [
+          1,
+          3,
+          true
+        ],
+        [
+          3,
+          3,
+          false
+        ],
+        [
+          3,
+          3,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "03",
+      "name": "canRetryStep",
+      "topic": "再試行",
+      "question": "もう一度試してよいか",
+      "args": [
+        "attempt",
+        "maxAttempts",
+        "retryable"
+      ],
+      "outcomes": {
+        "true": "再試行を許可する",
+        "false": "再試行を許可しない"
+      },
+      "examples": [
+        [
+          4,
+          "$maxRetryAttempts",
+          true
+        ],
+        [
+          5,
+          "$maxRetryAttempts",
+          true
+        ],
+        [
+          4,
+          "$maxRetryAttempts",
+          false
+        ],
+        [
+          0,
+          0,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "04",
+      "name": "loopStepStopCode",
+      "topic": "進捗がないとき",
+      "question": "いつ警告し、いつ停止するか",
+      "args": [
+        "stepsWithoutProgress",
+        "stallWarn",
+        "stallHalt",
+        "warned"
+      ],
+      "outcomes": {
+        "0": "処理を続ける",
+        "1": "警告を出す",
+        "2": "処理を止める"
+      },
+      "examples": [
+        [
+          1,
+          2,
+          4,
+          false
+        ],
+        [
+          2,
+          2,
+          4,
+          false
+        ],
+        [
+          2,
+          2,
+          4,
+          true
+        ],
+        [
+          4,
+          2,
+          4,
+          false
+        ],
+        [
+          2,
+          2,
+          2,
+          false
+        ]
+      ]
+    }
+  ],
+  "excluded": [
+    "runBoundedScanLoop",
+    "runBoundedScan",
+    "runProgressScanLoop",
+    "runProgressScan",
+    "runRetryTraceLoop",
+    "runRetryTrace"
+  ]
+}
