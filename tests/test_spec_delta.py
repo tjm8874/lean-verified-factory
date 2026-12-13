@@ -16,7 +16,7 @@ sys.path.insert(
 import delta_domain as domain
 import delta_proof as proof
 from requirement_data import encoded
-from requirement_review_report import comparison
+from requirement_review_report import attribution, comparison
 from test_lean_design import (
     EXAMPLE,
     alternate,
@@ -282,6 +282,7 @@ class ProofTests(unittest.TestCase):
                 },
             }
             self.assertEqual(comparison(case, obj), ("equal", "stronger"))
+            self.assertEqual(attribution(case, obj, "equal"), "rule_only")
             self.assertEqual(
                 comparison(dict(case, unit="U02"), obj), ("caller_pending", "stronger")
             )
