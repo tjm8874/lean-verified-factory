@@ -9,11 +9,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "skills/grill-human/scripts")
 )
 import delta_domain as domain
 import delta_proof as proof
+from requirement_data import encoded
+from requirement_review_report import comparison
 from test_lean_design import (
     EXAMPLE,
     alternate,
@@ -241,7 +244,7 @@ class ProofTests(unittest.TestCase):
             files, _, _ = grill.make_bundle(rt.compile_lean(lex, graphs), lex, graphs)
             grill.publish(b, files)
             ref = root / "basis"
-            ref.write_bytes(interview.encode(demo_basis()))
+            ref.write_bytes(encoded(demo_basis()))
             out = root / "result"
             # Revert the previous off-by-one while matching the independent basis.
             status, _, err = cli(
@@ -265,6 +268,23 @@ class ProofTests(unittest.TestCase):
             self.assertEqual(obj["formal_delta"][0]["classification"], "equal")
             self.assertEqual(obj["previous_delta"][0]["classification"], "stronger")
             self.assertEqual(obj["semantic_review"], "not_assessed")
+            case = {
+                "rule": "R01",
+                "unit": "U01",
+                "source_sha256": interview.digest((a / "Design.lean").read_bytes()),
+                "basis_sha256": interview.digest(ref.read_bytes()),
+                "comparison": {
+                    "allow_result": "true",
+                    "bounds": None,
+                    "glossary_sha256": interview.digest(
+                        (a / "glossary.json").read_bytes()
+                    ),
+                },
+            }
+            self.assertEqual(comparison(case, obj), ("equal", "stronger"))
+            self.assertEqual(
+                comparison(dict(case, unit="U02"), obj), ("caller_pending", "stronger")
+            )
             self.assertEqual(
                 obj["caller_evidence"], {"U02": "pending", "U04": "pending"}
             )
