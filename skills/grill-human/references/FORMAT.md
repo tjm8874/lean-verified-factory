@@ -91,3 +91,13 @@ python3 -B scripts/grill.py guide "$WORK/Edited.lean" --glossary "$WORK/v1/gloss
 ```
 
 一般の入力は `FactoryRules` 直下に対応する判定関数だけを置いた単独の Lean ファイルに限る。`guide LoopGuards.lean --loopguards` は LeanRein 専用で、対象の4関数と既知の定理の形を読み取る。この設計書の例は Lean の計算結果であり、独立に聞き取った期待値は含まない。`revise` は `FactoryRules` だけが対象。
+
+## 許可条件の変更を確かめる
+
+```sh
+python3 -B scripts/grill.py diff "$WORK/v1" "$WORK/v2" --allow-result true --out "$WORK/changes"
+```
+
+確認済みの `FactoryRules` を比較する。許可を表す値は `true`、`false`、自然数コードのいずれか一つ。比較するすべての規則に同じ値を使う。自然数を制限するときは、各要求の全自然数入力を `--bounds` の JSON に書く。たとえば `{"R01":{"retried":[0,4]}}` は両端を含む。列挙値には `{"one_of":[0,2,4]}` を使う。指定した範囲の外に結論を広げない。
+
+初期設定では前版との差だけを調べる。台帳の検証側で発行した `--basis` と別経路の `--basis-sha256` を渡す場合は第1引数が検証対象の基準になり、履歴用の版は `--previous` に指定できる。結果は `changes/guide.md` からたどる。終了値は比較した範囲で一致が `0`、検証済みの差ありが `1`、比較不能・未判定・入力不備が `2`。台帳の基準を使う場合、前版との差は終了値に含めない。出力には反例や定義が入るので、許可を得た内容だけを共有する。

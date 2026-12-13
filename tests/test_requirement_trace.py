@@ -303,6 +303,9 @@ class ServiceTests(unittest.TestCase):
                 ledger.verify(self.db, doc, sig, self.approvers, pin)
 
     def test_private_cli_and_pins(self):
+        self.inv["files"]["Design.lean"]["sha256"] = digest(
+            (ROOT / "examples/lean-design/retry/Design.lean").read_bytes()
+        )
         inv = self.dir / "inventory.json"
         inv.write_bytes(encoded(self.inv))
         with self.assertRaises(ValueError):
@@ -371,6 +374,15 @@ class ServiceTests(unittest.TestCase):
             self.auditors,
         ]
         self.assertEqual(json.loads(cli(*check))["caller_pending"], 2)
+        basis = self.dir / "reference.json"
+        result = json.loads(cli(*check, "--export-basis", basis))
+        self.assertEqual(result["basis_sha256"], digest(basis.read_bytes()))
+        self.assertEqual(read_json(basis)["rules"]["R01"]["U02"], "caller")
+        self.assertEqual(basis.stat().st_mode & 0o077, 0)
+        self.assertNotIn(self.plan["request"].encode(), basis.read_bytes())
+        cli(*check, "--export-basis", basis, code=1)
         plan.write_bytes(encoded(dict(self.plan, request=self.plan["request"] + "!")))
-        cli(*check, code=1)
+        other = self.dir / "stale.json"
+        cli(*check, "--export-basis", other, code=1)
+        self.assertFalse(other.exists())
         cli("append", *auth, "--initial", code=1)

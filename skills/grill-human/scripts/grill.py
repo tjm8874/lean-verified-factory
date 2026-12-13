@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import spec_delta
 from book import render
 from cnl import require
 from interview import complete, digest, encode, read_json, review, summary, unanswered
@@ -121,12 +122,12 @@ def fresh(path):
     )
 
 
-def publish(path, files):
+def publish(path, files, *, private=False):
     fresh(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent, prefix=".grill-") as d:
         work = Path(d) / "ready"
-        work.mkdir()
+        work.mkdir(mode=0o700 if private else 0o777)
         for name, content in files.items():
             (work / name).write_bytes(content)
         fresh(path)
@@ -151,6 +152,7 @@ def parser():
         ("demo", "架空の回答による再試行の見本を作る"),
         ("guide", "既存の Lean から設計書を再生成する"),
         ("check", "設計書一式を Lean から再生成して照合する"),
+        ("diff", "二つの設計書を検証し、許可条件の差を Lean で証明する"),
     ]:
         p = commands.add_parser(
             name,
@@ -176,6 +178,17 @@ def parser():
             mode = p.add_mutually_exclusive_group(required=True)
             mode.add_argument("--glossary", type=Path)
             mode.add_argument("--loopguards", action="store_true")
+        if name == "diff":
+            p.add_argument("reference", type=Path)
+            p.add_argument("candidate", type=Path)
+            p.add_argument(
+                "--allow-result", required=True, help="許可を表す値。例 true"
+            )
+            p.add_argument("--bounds", type=Path, help="要求別の入力範囲または列挙値")
+            p.add_argument("--max-cases", type=int, default=4096)
+            p.add_argument("--basis", type=Path, help="台帳側の検証済み基準")
+            p.add_argument("--basis-sha256", help="台帳側が別に保管した基準の SHA-256")
+            p.add_argument("--previous", type=Path, help="変更履歴用の前版")
         if name not in ("review", "check"):
             p.add_argument("--out", type=Path, required=True)
     return ap
@@ -185,6 +198,12 @@ def main(argv=None):
     a = parser().parse_args(argv)
     try:
         op = a.command
+        if op == "diff":
+            fresh(a.out)
+            files, status = spec_delta.compare(a, check_dir)
+            publish(a.out, files, private=True)
+            print(a.out / "Delta.md")
+            return status
         if op in ("start", "revise"):
             old = check_dir(a.bundle) if op == "revise" else None
             request = (
@@ -240,7 +259,7 @@ def main(argv=None):
         subprocess.TimeoutExpired,
     ) as error:
         print("停止しました。", error, file=sys.stderr)
-        return 1
+        return 2 if a.command == "diff" else 1
 
 
 if __name__ == "__main__":
