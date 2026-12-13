@@ -5,6 +5,8 @@
 #   ALLOW_SKIP_GATE1         (default: 0)    — MUST be explicitly set to 1 to skip missing spec/lake
 #   LEAN_ENV_AXIOM_AUDIT     (default: 1)    — Run environment-level `collectAxioms` when lake builds
 #   LEAN_SPEC_FAITHFULNESS   (default: 1)    — Run Guard-Aware Junk-Value & Vacuity Linter on spec dir
+#   LEAN_ENV_SPEC_AUDIT      (default: 0)    — Also inspect compiled theorem types (requires a build)
+#   LEAN_SPEC_MUTATION       (default: 0)    — Try deleting explicit guard premises
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
 #   SSOT_MANIFEST            (optional)      — Gate 2: path to ssot_codegen.toml (Single-Location Lean SSOT guard)
@@ -28,8 +30,10 @@ HYGIENE_ROOT="${HYGIENE_ROOT:-.}"
 
 echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
 if [ -d "$LEAN_SPEC_DIR" ]; then
+  SPEC_BUILT=0
   if command -v lake >/dev/null 2>&1 && { [ -f "$LEAN_SPEC_DIR/lakefile.lean" ] || [ -f "$LEAN_SPEC_DIR/lakefile.toml" ]; }; then
     (cd "$LEAN_SPEC_DIR" && lake build)
+    SPEC_BUILT=1
     if [ "$LEAN_ENV_AXIOM_AUDIT" = "1" ]; then
       python3 "$SCRIPT_DIR/check_lean_axioms.py" "$LEAN_SPEC_DIR" --env-check
     else
@@ -47,6 +51,13 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
   fi
   if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
     FAITH_ARGS=("$LEAN_SPEC_DIR")
+    if [ "${LEAN_ENV_SPEC_AUDIT:-0}" = "1" ]; then
+      if [ "$SPEC_BUILT" != "1" ]; then
+        echo "FAIL: LEAN_ENV_SPEC_AUDIT requires a compiled Lean project." >&2
+        exit 1
+      fi
+      FAITH_ARGS+=(--env-check)
+    fi
     if [ "${LEAN_SPEC_MODULARITY_STRICT:-0}" = "1" ]; then
       FAITH_ARGS+=(--strict-modularity)
     fi

@@ -18,7 +18,7 @@ from pathlib import Path
 from check_lean_axioms import strip_lean_comments
 
 THEOREM_DECL_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_.']+)\s*(.*?):="
+    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.']+)\s*(.*?):="
 )
 
 
@@ -34,7 +34,7 @@ def extract_theorem_signatures(root: Path) -> dict[str, dict]:
     """Extract normalized theorem/lemma signatures across all .lean files under root."""
     out: dict[str, dict] = {}
     for fp in sorted(root.rglob("*.lean")):
-        if ".lake" in fp.parts:
+        if ".lake" in fp.parts or fp.name == "lakefile.lean":
             continue
         rel = fp.relative_to(root).as_posix()
         cleaned = "\n".join(line for _, line in strip_lean_comments(fp.read_text(encoding="utf-8", errors="replace")))
@@ -53,6 +53,8 @@ def extract_theorem_signatures(root: Path) -> dict[str, dict]:
                 m = THEOREM_DECL_RE.match(joined)
                 if m:
                     name = m.group(1)
+                    if name in out:
+                        raise ValueError(f"Ambiguous theorem name in lock inventory: {name}")
                     sig = normalize_ws(m.group(2))
                     out[name] = {
                         "file": rel,
@@ -64,16 +66,85 @@ def extract_theorem_signatures(root: Path) -> dict[str, dict]:
     return out
 
 
+def _unique_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate lock field: {key}")
+        obj[key] = value
+    return obj
+
+
+def read_locks(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Expected a nonempty lock object")
+    return data
+
+
+def _names(values: list) -> set[str]:
+    if not values or any(not isinstance(x, str) or not x or x != x.strip() for x in values):
+        raise ValueError("Missing or invalid theorem name in locks")
+    if len(set(values)) != len(values):
+        raise ValueError("Duplicate theorem in locks")
+    return set(values)
+
+
+def _entries(data: dict) -> list[dict]:
+    if data.get("schema_version", "theorem_locks.v1") != "theorem_locks.v1" or "theorems" in data:
+        raise ValueError("Unknown or ambiguous theorem lock schema")
+    entries = data.get("locks")
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError("Expected theorem_locks.v1 locks array")
+    _names([e.get("theorem") for e in entries])
+    for entry in entries:
+        digest = entry.get("statement_sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid statement hash for {entry['theorem']}")
+    return entries
+
+
+def mutation_scope(root: Path, path: Path) -> set[str]:
+    """Use the verifier for v1. Older name selectors are for mutation only."""
+    data = read_locks(path)
+    if "locks" in data or "schema_version" in data:
+        result = verify_locks(root, data)
+        if result["status"] != "PASS":
+            raise ValueError(f"Invalid mutation locks: {result['findings'][0]}")
+        return {e["theorem"] for e in data["locks"]}
+    if "theorems" in data and len(data) != 1:
+        raise ValueError("Ambiguous mutation selector")
+    values = data.get("theorems", data)
+    if isinstance(values, dict) and all(isinstance(v, str) for v in values.values()):
+        return _names(list(values))
+    if isinstance(values, list):
+        return _names([x.get("name") if isinstance(x, dict) else x for x in values])
+    raise ValueError("Unsupported mutation selector")
+
+
+def invalid_locks(exc: Exception) -> dict:
+    return {
+        "status": "FAIL", "locks_checked": 0, "theorems_discovered": 0,
+        "violations": 1, "findings": [{"theorem": "-", "rule": "invalid_locks", "detail": str(exc)}],
+    }
+
+
 def verify_locks(root: Path, locks_data: dict) -> dict:
-    found = extract_theorem_signatures(root)
+    try:
+        entries = _entries(locks_data)
+        found = extract_theorem_signatures(root)
+    except (OSError, ValueError) as exc:
+        return invalid_locks(exc)
     violations: list[dict] = []
     checked = 0
-    for entry in locks_data.get("locks", []):
+    for entry in entries:
         checked += 1
         name = entry["theorem"]
         expected_sha = entry["statement_sha256"]
         if name not in found:
             violations.append({"theorem": name, "rule": "missing_theorem", "detail": "Locked theorem not found"})
+        elif "file" in entry and entry["file"] != found[name]["file"]:
+            violations.append({"theorem": name, "rule": "file_drift", "detail": found[name]["file"]})
         elif found[name]["sha256"] != expected_sha:
             violations.append({
                 "theorem": name,
@@ -102,7 +173,13 @@ def main() -> int:
     root = Path(args.spec_dir)
     locks_path = Path(args.locks)
     if args.generate:
-        found = extract_theorem_signatures(root)
+        try:
+            found = extract_theorem_signatures(root)
+            if not found:
+                raise ValueError("No lockable theorems found")
+        except (OSError, ValueError) as exc:
+            print(f"Cannot generate theorem locks: {exc}", file=sys.stderr)
+            return 1
         payload = {
             "schema_version": "theorem_locks.v1",
             "locks": [
@@ -119,8 +196,10 @@ def main() -> int:
         print(f"Wrote {len(found)} theorem locks to {locks_path}")
         return 0
 
-    locks_data = json.loads(locks_path.read_text(encoding="utf-8"))
-    res = verify_locks(root, locks_data)
+    try:
+        res = verify_locks(root, read_locks(locks_path))
+    except (OSError, ValueError) as exc:
+        res = invalid_locks(exc)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -129,7 +208,7 @@ def main() -> int:
         else:
             print(f"THEOREM LOCKS FAIL ({res['violations']} violations):")
             for f in res["findings"]:
-                print(f"  [{f['rule']}] {f['theorem']}")
+                print(f"  [{f['rule']}] {f['theorem']} {f.get('detail', '')}")
     return 0 if res["status"] == "PASS" else 1
 
 
