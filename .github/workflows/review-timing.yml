@@ -1,0 +1,75 @@
+name: Factory review timing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-review-timing
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned Lean and elan
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          export ELAN_HOME="$RUNNER_TEMP/elan"
+          curl -fsSL --retry 3 -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo '0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz' | sha256sum -c -
+          tar -xzf elan.tar.gz elan-init
+          ./elan-init -y --default-toolchain none --no-modify-path
+          export PATH="$ELAN_HOME/bin:$PATH"
+          elan toolchain install leanprover/lean4:v4.36.0
+          lean +leanprover/lean4:v4.36.0 --version
+          echo "ELAN_HOME=$ELAN_HOME" >> "$GITHUB_ENV"
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+      - name: Fetch three pinned public LeanRein files
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=https://raw.githubusercontent.com/tjm8874/LeanRein
+          mkdir "$RUNNER_TEMP/fixtures"
+          for name in ApprovalAcl BudgetLedger LoopGuards; do
+            rev=8c644d33fab23d43907f7a431345493b71c3561a
+            if [[ $name == LoopGuards ]]; then
+              rev=8aeb0214366919c35316c56360e1371b1e602084
+            fi
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/fixtures/$name.lean" \
+              "$root/$rev/spec/LeanRein/$name.lean"
+          done
+      - name: Measure full gates on three normal controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B examples/requirement-review/measure_gates.py \
+            "$RUNNER_TEMP/fixtures" "$RUNNER_TEMP/timing"
+          {
+            echo '## Gate timings (nanoseconds, report only)'
+            echo '```json'
+            cat "$RUNNER_TEMP/timing/summary.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain public plan, samples and gate logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: factory-review-timing
+          path: ${{ runner.temp }}/timing/
+          if-no-files-found: warn
+          retention-days: 14
