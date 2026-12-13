@@ -1,0 +1,19 @@
+pub fn effective_memory_budget(v: usize, h: usize, r: usize, s: usize, unified: bool) -> (usize, usize) {
+    if unified {
+        let pool = if v <= h { v } else { h };
+        let reserve = if r >= s { r } else { s };
+        let left = pool.saturating_sub(reserve);
+        (left, left)
+    } else {
+        (v.saturating_sub(r), h.saturating_sub(s))
+    }
+}
+pub fn memory_plan_fits(v: usize, h: usize, x: usize, y: usize, r: usize, s: usize, unified: bool) -> bool {
+    if unified {
+        let pool = if v <= h { v } else { h };
+        let reserve = if r >= s { r } else { s };
+        pool > x.saturating_add(y).saturating_add(reserve)
+    } else {
+        v > x.saturating_add(r) && h > y.saturating_add(s)
+    }
+}

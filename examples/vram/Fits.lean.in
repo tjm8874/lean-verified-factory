@@ -1,0 +1,9 @@
+theorem exact_fits (v h x y r s : Nat) (u : Bool) (hx : x ≤ top) (hy : y ≤ top) :
+    value program [v,h,x,y,r,s,flag u] =
+      some (flag (budget v h x y r s u).2.2) := by
+  have sx (t : Nat) (b : E) := sat_val [v,h,x,y,r,s,t] (arg 2) b hx
+  have sy (t : Nat) (b : E) := sat_val [v,h,x,y,r,s,t] (arg 3) b hy
+  have ss (t : Nat) (a b c : E) := sat_val [v,h,x,y,r,s,t] (sat a b) c (sat_bound _ _ _)
+  cases u <;> simp [value, shape, budget, unified, tandem, flag, sx, sy, ss, E.val, cap,
+    top] <;> (repeat' split) <;> omega
+#print axioms exact_fits

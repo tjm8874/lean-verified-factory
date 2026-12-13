@@ -1,0 +1,50 @@
+theorem normalized {a : Nat} (ha : a ≤ limit) :
+    (truncateBits .isize (BitVec.ofNat 128 a)).toNat = a := by
+  unfold limit at ha
+  rw [trunc _ (by omega), Nat.mod_eq_of_lt (by omega : a < 2^64)]
+  exact vbits a ha
+
+theorem checked (m : MemoryState) {a b : Nat} (ha : a ≤ limit) (hb : b ≤ limit) :
+    execCoreCallWithMemOutcome m .usizeCheckedDiv
+      [(ty,.scalar (word a)), (ty,.scalar (word b))] (.option ty) =
+      .ok (Spec.quotient a b) m := by
+  change CoreCallOutcome.ofExcept (if Nat.beq (truncateBits .isize (BitVec.ofNat 128 b)).toNat 0
+    then Except.ok (.optionVal none, m)
+    else Except.ok (.optionVal (some (.scalar (word
+      ((truncateBits .isize (BitVec.ofNat 128 a)).toNat /
+       (truncateBits .isize (BitVec.ofNat 128 b)).toNat)))), m)) = _
+  rw [normalized ha, normalized hb]
+  cases b <;> rfl
+
+theorem quotient_ok {a : Nat} (b : Nat) (ha : a ≤ limit) :
+    checkValV2 (Spec.quotient a b) (.option ty) = true := by
+  cases b with
+  | zero => rfl
+  | succ b => exact chk _ (Nat.le_trans (Nat.div_le_self a _) ha)
+
+theorem correct (q : Query) (hv : ValidEntryArgsV2 body_0 q) :
+    WellFormedV2 (entryProgForBody program 0) q ∧ Spec.goal program q := by
+  have hc : checkArgsMatchV2 q.args [ty,ty] = true := hv.2.1
+  obtain ⟨_,_,e1,h1,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨_,_,e2,h2,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨a,rfl,ha⟩ := unpack h1
+  obtain ⟨b,rfl,hb⟩ := unpack h2
+  let ctx : BodyCtx := ⟨program,0,body_0⟩
+  let cm := q.callerMem
+  let m := entryMemoryWithCaller cm
+  have hi := ctx.initStateV2_ok_frameV2 rfl (by decide) hv
+  unfold Spec.goal
+  rw [e1,e2,checkArgsMatchV2_nil_iff.mp hc] at hi ⊢
+  simp only [vbits a ha,vbits b hb]
+  have hr : RunsV2 ctx.entryProg (fun o => o = .returned ⟨Spec.quotient a b,cm⟩)
+      (stateV2 (frameV2 0 0 0 [.immediate none,slot a,slot b,.dead,.dead]) cm m) :=
+    runsV2_step rfl <| runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok h1 rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok h2 rfl rfl)) <|
+    runsV2_step (evalStepV2_coreCall_contract_ok (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl
+      (checked m ha hb) (writePlaceV2_immediate_ok (quotient_ok b ha) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_done (evalStepV2_return_entry_ok hv.1 rfl rfl rfl rfl rfl rfl rfl rfl
+      (by cases b <;> rfl) (by cases b <;> rfl) (by cases b <;> rfl)) rfl
+  exact wellFormed_and_behaviorV2_of_runsV2 hi hr

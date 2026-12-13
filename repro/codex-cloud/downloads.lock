@@ -1,0 +1,9 @@
+7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst
+174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+45c7eca0c2c4707becdb1ba3eb597168f50c5da07c9fe3434ab840161bfbffa8  https://static.rust-lang.org/dist/2026-05-31/cargo-nightly-x86_64-unknown-linux-gnu.tar.xz
+9e6ac5e346606f4245930ff868e187d339a1ad5c2e60557bfacdd25a51689bf4  https://static.rust-lang.org/dist/2026-05-31/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz
+9ff25d516ce437b35d2b6f5fd8572489f22738699408d00ee94b18e502ced829  https://static.rust-lang.org/dist/2026-05-31/rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz
+72ecd0d2623d2d3ed25bcb79af7975d6434c7e7a6c532beb90bbeeeddc1bd344  https://static.rust-lang.org/dist/2026-05-31/rustc-dev-nightly-x86_64-unknown-linux-gnu.tar.xz
+962a43e33cd56061522554898557a038ccbb8aa4e1e0f421b2d6f6adf1f80c60  https://archive.ubuntu.com/ubuntu/pool/universe/p/patchelf/patchelf_0.18.0-1.1build1_amd64.deb
+c61ac2af67e47c1cc8bfccb9ce6fdd8b164e45617b1eab738feff177c7cdcd7a  https://static.rust-lang.org/dist/2026-05-31/llvm-tools-nightly-x86_64-unknown-linux-gnu.tar.xz

@@ -1,0 +1,65 @@
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirSymExec.V2 Word64 Captured
+set_option maxHeartbeats 4000000
+theorem unpack {v : Val} (h : checkValV2 v ty = true) :
+    ∃ a : Nat, v = .scalar (word a) ∧ a ≤ limit := by
+  obtain ⟨⟨w,s,b⟩,rfl,rfl,rfl,hw⟩ := checkValV2_int_inv h
+  have he : truncateBits .isize b = b := eq_of_beq hw
+  refine ⟨b.toNat, by simp [word], ?_⟩
+  have h' := congrArg BitVec.toNat he
+  rw [← (show BitVec.ofNat 128 b.toNat = b by simp), trunc _ b.isLt] at h'
+  unfold limit
+  simp only [BitVec.toNat_ofNat] at h'
+  omega
+
+theorem chk (n : Nat) (h : n ≤ limit) : checkValV2 (.scalar (word n)) ty = true := by
+  have t : (word n).wf = true := by
+    change (truncateBits .isize (BitVec.ofNat 128 n) == BitVec.ofNat 128 n) = true
+    unfold limit at h
+    rw [trunc n (by omega), Nat.mod_eq_of_lt (by omega : n < 2^64)]
+    simp
+  dsimp only [checkValV2, checkVal, Val.ty?]
+  rw [t]
+  rfl
+
+abbrev slot (n : Nat) := LocalSlot.immediate (some (.scalar (word n)))
+theorem tag_inv {v : Val} {e : EnumTy} (h : checkValV2 v (.enum e) = true) :
+    ∃ i : Fin e.discriminants.length, v = .enumVal e i.val := by
+  apply And.right (a := enumAdmitted e = true)
+  apply checkVal_enum_iff.mp
+  cases v with
+  | enumVal _ _ => exact h
+  | boxPtr _ o => cases o <;> cases h
+  | optionVal o => cases o <;> cases h
+  | _ => cases h
+
+theorem pairchk {a b : Nat} (ha : a ≤ limit) (hb : b ≤ limit) :
+    checkValV2List [.scalar (word a), .scalar (word b)] [ty, ty] = true := by
+  change (checkValV2 _ ty && (checkValV2 _ ty && true)) = true
+  rw [chk a ha, chk b hb]; rfl
+
+theorem vbits (n : Nat) (h : n ≤ limit) : (word n).bits.toNat = n := by
+  unfold limit at h
+  simp [word, Nat.mod_eq_of_lt (show n < 2^128 by omega)]
+
+theorem binary_ok {ts : List MirTy} {l l1 l2 : List LocalSlot} {m : MemoryState}
+    {x y : Operand} {a b res : Val} {op : BinOp} {vs : List VTableDesc}
+    (hn : op = .le ∨ op = .ge ∨ op = .gt)
+    (hx : evalPrimitiveOperandV2 ts l m x = .ok (a,l1,m))
+    (hy : evalPrimitiveOperandV2 ts l1 m y = .ok (b,l2,m))
+    (h : evalBinOp op a b = .ok res) :
+    evalRvalueV2 ts l m .bool (.binaryOp op x y) vs = .ok (res,l2,m) := by
+  rcases hn with rfl | rfl | rfl <;> (dsimp only [evalRvalueV2]; rw [hx]; dsimp only; rw [hy]; dsimp only; rw [h])
+
+theorem aggregate_ok {ts : List MirTy} {l l1 : List LocalSlot} {m : MemoryState}
+    {ops : List Operand} {a b : Val} {lay : StructLayout} {vs : List VTableDesc}
+    (ht : MirTy.beq (.struct_ lay [ty,ty]) (.struct_ lay [ty,ty]) = true)
+    (ha : evalArgOperandsV2 ts l m ops = .ok ([(ty,a),(ty,b)],l1,m))
+    (h : checkValV2List [a,b] [ty,ty] = true) :
+    evalRvalueV2 ts l m (.struct_ lay [ty,ty]) (.aggregateStruct (.struct_ lay [ty,ty]) ops) vs =
+      .ok (.tuple [a,b],l1,m) := by
+  unfold evalRvalueV2
+  dsimp only
+  rw [ht]
+  rw [ha]; dsimp only [argValues]
+  simp only [h]; rfl

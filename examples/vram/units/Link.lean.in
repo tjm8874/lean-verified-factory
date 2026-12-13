@@ -1,0 +1,29 @@
+import Proof
+import Stub
+import Helper
+import Captured
+import Spec
+open Trusted.MirAst Trusted.MirSemantics
+set_option maxRecDepth 8000
+set_option maxHeartbeats 5000000
+theorem replacement : Captured.program =
+    { Stub.program with bodies := Stub.program.bodies.set 5 Helper.body_0 } := by rfl
+theorem signature : Stub.body_5.identity = Helper.body_0.identity ∧
+    Stub.body_5.argumentCount = Helper.body_0.argumentCount ∧
+    Stub.body_5.locals = Helper.body_0.locals.take 4 ∧
+    Stub.body_5.isExternal = true ∧ Helper.body_0.isExternal = false := by
+  exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+#print axioms replacement
+#print axioms signature
+
+def linked : Program := { Stub.program with bodies := Stub.program.bodies.set 5 Helper.body_0 }
+
+-- This starts at the replacement helper, with no suspended solver frame.
+theorem linked_correct (q : Query) (valid : ValidEntryArgsV2 Helper.body_0 q) :
+    WellFormedV2 (entryProgForBody linked 5) q ∧ Spec.goal linked q := by
+  change WellFormedV2 (entryProgForBody { Stub.program with
+    bodies := Stub.program.bodies.set 5 Helper.body_0 } 5) q ∧ _
+  unfold linked
+  rw [← replacement]
+  exact Proof.correct q valid
+#print axioms linked_correct

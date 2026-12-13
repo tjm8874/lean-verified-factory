@@ -1,0 +1,24 @@
+prelude
+import Trusted.MirSemantics
+
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics
+
+-- RULES
+
+def word (x : BitVec 128) : Val := .scalar ⟨.i32, false, x⟩
+noncomputable def num (x : BitVec 128) := decodeScalar ⟨.i32, false, x⟩
+noncomputable def result (s x y : BitVec 128) (a c : Bool) : Val :=
+  .bool (acceptRule (fun l r => l == r) (fun l r => decide (l < r))
+              (fun l r => decide (l ≤ r)) (· && ·) (· || ·) (!·) 0 1 (num s) (num x) (num y) a c)
+
+def specs : Specs :=
+  { safety := fun _ _ => True
+    property := fun program =>
+      ∃ body, program.bodies = [body] ∧
+        ∀ (s x y : BitVec 128) (a c : Bool), truncateBits .i32 s = s → truncateBits .i32 x = x → truncateBits .i32 y = y →
+          Behavior (entryProgForBody program 0)
+            { args := [.scalar ⟨.i32, false, s⟩, .scalar ⟨.i32, false, x⟩, .scalar ⟨.i32, false, y⟩, .bool a, .bool c] }
+            (.returned ⟨result s x y a c, ⟨[]⟩⟩) }
+
+end Spec

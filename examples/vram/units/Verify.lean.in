@@ -1,0 +1,7 @@
+theorem verify : Expected.claim := by
+  refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,?_,body_0,rfl,fun q hv => (correct q hv).2⟩
+  intro i body h
+  cases i with
+  | succ _ => cases h
+  | zero => injection h with e; subst e; exact ⟨rfl,by decide,fun q hv _ => (correct q hv).1⟩
+end Proof

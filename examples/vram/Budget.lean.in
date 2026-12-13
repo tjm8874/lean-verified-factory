@@ -1,0 +1,7 @@
+theorem exact_budget (v h r s : Nat) (u : Bool) :
+    let xs := [v,h,r,s,flag u]
+    let b := budget v h 0 0 r s u
+    (value program xs 0, value program xs 1) = (some b.1, some b.2.1) := by
+  cases u <;> simp [value, first, second, budget, unified, flag, room_val, E.val] <;>
+    (repeat' split) <;> omega
+#print axioms exact_budget

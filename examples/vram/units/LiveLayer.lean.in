@@ -1,0 +1,372 @@
+open Anneal.MirWp.LeBytesBridge
+set_option maxHeartbeats 6000000
+set_option maxRecDepth 8000
+noncomputable abbrev nid (cm : CallerMemory) := (entryMemoryWithCaller cm).nextAllocId
+noncomputable def bytes (v : Nat) :=
+  (encodeUInt profileV2TargetEndian 8 v).map (fun b => AllocByte.init b none)
+noncomputable abbrev pack (v : Nat) := bytes 1 ++ bytes v
+noncomputable def alloc (cm : CallerMemory) (bs : List AllocByte) : Allocation :=
+  ⟨nid cm,3,.mut,bs,true⟩
+noncomputable def mem (cm : CallerMemory) (bs : List AllocByte) : MemoryState :=
+  {entryMemoryWithCaller cm with nextAllocId := nid cm + 1, allocations := cm.allocations ++ [alloc cm bs]}
+theorem find (cm : CallerMemory) (bs : List AllocByte) :
+    findAllocation (nid cm) (cm.allocations ++ [alloc cm bs]) = some (alloc cm bs) := by
+  refine (findAllocation_append_entry_nid (cm:=cm) (ext:=[alloc cm bs]) 0).trans ?_
+  change (if Nat.beq (nid cm) (nid cm) then some (alloc cm bs) else none) = _
+  simp
+
+
+
+theorem raw (a : Nat) : initBytes? (bytes a) = some (encodeUInt profileV2TargetEndian 8 a) := by rfl
+
+theorem unpacked (a : Nat) (ha : a ≤ limit) :
+    decodeValV2 profileV2TargetEndian ty (bytes a) = .ok (some (.scalar (word a))) := by
+  change decodeVal profileV2TargetEndian ty (bytes a) = _
+  unfold decodeVal
+  dsimp only
+  rw [raw]; dsimp only; rw [decodeUInt_encodeUInt]
+  unfold limit at ha
+  rw [show Nat.mod a (Nat.pow 2 (8*8)) = a from Nat.mod_eq_of_lt (by change a < 2^64; omega)]
+  have he : truncateBits .isize (BitVec.ofNat 128 a) = BitVec.ofNat 128 a := by
+    rw [trunc _ (by omega),Nat.mod_eq_of_lt (show a < 2^64 by omega)]
+  have hv : evalConstLit ty (.scalar (BitVec.ofNat 128 a)) = .ok (.scalar (word a)) := by
+    dsimp only [ty,evalConstLit]; rw [he]; simp [word]
+  rw [hv]
+  rfl
+
+theorem packed (a : Nat) (ha : a ≤ limit) :
+    encodeValV2 profileV2TargetEndian (.option ty) (.optionVal (some (.scalar (word a)))) =
+      .ok (pack a) := by
+  have hv : checkVal (.scalar (word a)) ty = true := chk a ha
+  have enc : encodeValV2 profileV2TargetEndian ty (.scalar (word a)) = .ok (bytes a) := by
+    unfold encodeValV2
+    rw [chk a ha]
+    change encodeVal profileV2TargetEndian ty (.scalar (word a)) = _
+    unfold encodeVal
+    rw [hv]
+    simp only [vbits a ha]
+    rfl
+  have ok : checkValV2 (.optionVal (some (.scalar (word a)))) (.option ty) = true := chk a ha
+  unfold encodeValV2
+  rw [ok]
+  dsimp only
+  rw [enc]
+  rfl
+
+theorem stored (cm : CallerMemory) (a : Nat) (ha : a ≤ limit) :
+    storeIndirectV2 (allocateStack (entryMemoryWithCaller cm) ⟨16,3⟩).1 (.option ty) ⟨nid cm,0⟩
+      (.optionVal (some (.scalar (word a)))) = .ok (mem cm (pack a)) := by
+  have h := packed a ha
+  unfold storeIndirectV2
+  rw [h]
+  let init := List.replicate 16 AllocByte.uninit
+  change writeBytes (mem cm init) ⟨nid cm,0⟩ 3 (pack a) = _
+  unfold writeBytes
+  dsimp only [mem]
+  rw [find]
+  change Except.ok ({mem cm init with allocations := replaceAllocation (alloc cm (pack a)) (cm.allocations ++ [alloc cm init])}) = _
+  rw [replaceAllocation_append_entry_nid (cm:=cm) (k:=0) (a':=alloc cm (pack a)) rfl]
+  have he : replaceAllocation (alloc cm (pack a)) [alloc cm init] = [alloc cm (pack a)] := by
+    simp [replaceAllocation,alloc]
+  rw [he]
+  rfl
+
+noncomputable abbrev start (cm : CallerMemory) := MemPlace.mk (nid cm) 0
+noncomputable abbrev field (cm : CallerMemory) := MemPlace.mk (nid cm) 8
+noncomputable abbrev addr (cm : CallerMemory) := PtrVal.mk (some (nid cm)) 8 .isize
+abbrev payload : List ProjectionElem := [.downcast 1,.field 0 ty]
+theorem read0 (cm : CallerMemory) (a : Nat) :
+    readBytes (mem cm (pack a)) (start cm) 16 3 = .ok (pack a) := by
+  unfold readBytes; dsimp only [mem,start]; rw [find]; rfl
+theorem read8 (cm : CallerMemory) (a : Nat) :
+    readBytes (mem cm (pack a)) (field cm) 8 3 = .ok (bytes a) := by
+  refine (readBytes_ok_of_alloc (m:=mem cm (pack a)) (place:=field cm) (size:=8) (alignLog2:=3) (a := alloc cm (pack a)) (find cm (pack a)) rfl rfl (by change (Nat.ble 3 3 && Nat.beq (Nat.mod 8 (Nat.pow 2 3)) 0) = true; decide)).trans ?_
+  change Except.ok (((pack a).drop 8).take 8) = _
+  rw [show (pack a).drop 8 = bytes a by rfl, List.take_of_length_le (by exact Nat.le_refl 8)]
+theorem unpackedOpt (a : Nat) (ha : a ≤ limit) :
+    decodeValV2 profileV2TargetEndian (.option ty) (pack a) =
+      .ok (some (.optionVal (some (.scalar (word a))))) := by
+  unfold decodeValV2
+  dsimp only
+  have hd : (pack a).drop (Nat.pow 2 3) = bytes a := by rfl
+  rw [show layoutOfTyV2 ty = some ⟨8,3⟩ by rfl]
+  dsimp only
+  rw [hd,unpacked a ha]
+  rfl
+theorem load0 (cm : CallerMemory) (a : Nat) (ha : a ≤ limit) :
+    loadIndirectV2 (mem cm (pack a)) (.option ty) (start cm) =
+      .ok (some (.optionVal (some (.scalar (word a))))) := by
+  unfold loadIndirectV2
+  rw [show layoutOfTyV2 (.option ty) = some ⟨16,3⟩ by rfl]
+  dsimp only
+  rw [read0]; exact unpackedOpt a ha
+theorem load8 (cm : CallerMemory) (a : Nat) (ha : a ≤ limit) :
+    loadIndirectV2 (mem cm (pack a)) ty (field cm) = .ok (some (.scalar (word a))) := by
+  unfold loadIndirectV2
+  rw [show layoutOfTyV2 ty = some ⟨8,3⟩ by rfl]
+  dsimp only
+  rw [read8]; exact unpacked a ha
+
+theorem project (cm : CallerMemory) (a : Nat) (ha : a ≤ limit) :
+    projectMemoryPlaceV2 (mem cm (pack a)) (nid cm) 0 (.option ty) [] payload =
+      .ok (ty,8) := by
+  have hl : loadOptAlignV2 (mem cm (pack a)) (.option ty) ⟨nid cm,0⟩
+      (downcastAlignAtV2 none (.option ty) []) =
+        .ok (some (.optionVal (some (.scalar (word a))))) := load0 cm a ha
+  unfold projectMemoryPlaceV2 payload
+  rw [projectMemoryPlaceAuxV2]
+  rw [show projectMemoryLayoutV2 (.option ty) [] = .ok (.option ty,0) by rfl]
+  dsimp only
+  rw [hl]
+  rfl
+
+theorem pointer (cm : CallerMemory) (a : Nat) (ha : a ≤ limit) :
+    refValidInMem (mem cm (pack a)) .shared ty (.ptr (addr cm)) = .ok () := by
+  unfold refValidInMem
+  dsimp only [mem,addr]
+  rw [find, show layoutOfTyV2 ty = some ⟨8,3⟩ by rfl]
+  dsimp only
+  have hd : ((alloc cm (pack a)).bytes.drop (8:UInt64).toNat).take 8 = bytes a := by rfl
+  rw [hd, unpacked a ha]
+  rw [show isAligned (alloc cm (pack a)) (8:UInt64).toNat 3 = true by
+    change (Nat.ble 3 3 && Nat.beq (Nat.mod 8 (Nat.pow 2 3)) 0) = true; decide]
+  rfl
+
+theorem promote {ts : List MirTy} {ls ls' : List LocalSlot} {i : Nat} (cm : CallerMemory)
+    {a : Nat} (ha : a ≤ limit)
+    (ht : Trusted.MirSemantics.getElem? ts i = some (.option ty))
+    (hl : Trusted.MirSemantics.getElem? ls i =
+      some (.immediate (some (.optionVal (some (.scalar (word a)))))))
+    (hw : setElem? ls i (.indirect (start cm)) = some ls') :
+    promoteLocalToMemory ts ls (entryMemoryWithCaller cm) i =
+      .ok (.option ty,start cm,ls',mem cm (pack a)) := by
+  unfold promoteLocalToMemory
+  rw [ht,hl]
+  dsimp only
+  rw [show layoutOfTyV2 (.option ty) = some ⟨16,3⟩ by rfl]
+  dsimp only
+  have h := stored cm a ha
+  rw [show (allocateStack (entryMemoryWithCaller cm) ⟨16,3⟩).2 = start cm by rfl]
+  unfold start at *
+  rw [h]; dsimp only;rw [hw]
+
+theorem borrow {ts : List MirTy} {ls ls' : List LocalSlot} {i : Nat} (cm : CallerMemory)
+    {a : Nat} (ha : a ≤ limit)
+    (ht : Trusted.MirSemantics.getElem? ts i = some (.option ty))
+    (hl : Trusted.MirSemantics.getElem? ls i =
+      some (.immediate (some (.optionVal (some (.scalar (word a)))))))
+    (hw : setElem? ls i (.indirect (start cm)) = some ls') :
+    evalRvalueV2 ts ls (entryMemoryWithCaller cm) (.ref .shared ty)
+      (.ref .shared ⟨i,payload⟩) [] = .ok (.ptr (addr cm),ls',mem cm (pack a)) := by
+  have h : placeAddrV2 ts ls (entryMemoryWithCaller cm) true i payload =
+      .ok (ty,.mut,addr cm,ls',mem cm (pack a)) := by
+    unfold payload
+    rw [placeAddrV2]
+    rw [promote cm ha ht hl hw]
+    dsimp only [start]
+    rw [project cm a ha]
+    rfl
+    intro _ e; cases e
+  change evalRefRvalueV2 ts ls (entryMemoryWithCaller cm) (.ref .shared ty)
+    .shared ⟨i,payload⟩ [] = _
+  unfold evalRefRvalueV2
+  dsimp only
+  rw [show resolveIndexProjsV2 ts ls (entryMemoryWithCaller cm) payload = .ok payload by rfl]
+  dsimp only
+  rw [ht,h]
+  dsimp only
+  rw [pointer cm a ha]
+  rfl
+
+
+theorem deref {ts : List MirTy} {ls : List LocalSlot} {i : Nat} (cm : CallerMemory)
+    {a : Nat} (ha : a ≤ limit)
+    (ht : Trusted.MirSemantics.getElem? ts i = some (.ref .shared ty))
+    (hl : Trusted.MirSemantics.getElem? ls i = some (.immediate (some (.ptr (addr cm))))) :
+    evalRvalueV2 ts ls (mem cm (pack a)) ty
+      (.use (.copy ⟨i,[.deref]⟩)) [] = .ok (.scalar (word a),ls,mem cm (pack a)) := by
+  have hr : readPlaceV2 ts ls (mem cm (pack a)) false ⟨i,[.deref]⟩ =
+      .ok (ty,some (.scalar (word a)),ls,mem cm (pack a)) := by
+    unfold readPlaceV2
+    dsimp only
+    rw [ht,hl]
+    dsimp only [addr]
+    have hd : loadIndirectV2 (mem cm (pack a)) ty ⟨nid cm,(8:UInt64).toNat⟩ =
+        .ok (some (.scalar (word a))) := load8 cm a ha
+    rw [hd]
+    rfl
+  dsimp only [evalRvalueV2,evalOperandToSlotV2]
+  rw [hr]
+  rfl
+
+theorem again {ts : List MirTy} {ls : List LocalSlot} {i : Nat} (cm : CallerMemory)
+    {a : Nat} (ha : a ≤ limit)
+    (ht : Trusted.MirSemantics.getElem? ts i = some (.option ty))
+    (hl : Trusted.MirSemantics.getElem? ls i = some (.indirect (start cm))) :
+    evalRvalueV2 ts ls (mem cm (pack a)) ty
+      (.use (.copy ⟨i,payload⟩)) [] = .ok (.scalar (word a),ls,mem cm (pack a)) := by
+  have hr : readPlaceV2 ts ls (mem cm (pack a)) false ⟨i,payload⟩ =
+      .ok (ty,some (.scalar (word a)),ls,mem cm (pack a)) := by
+    unfold readPlaceV2
+    dsimp only
+    rw [ht,hl]
+    dsimp only [start]
+    rw [show resolveIndexProjsV2 ts ls (mem cm (pack a)) payload = .ok payload by rfl]
+    dsimp only
+    rw [project cm a ha]
+    dsimp only
+    have hd : loadPlaceLeafAtV2 (mem cm (pack a)) (.option ty) payload ty ⟨nid cm,8⟩ =
+        .ok (some (.scalar (word a))) := load8 cm a ha
+    rw [hd]
+    rfl
+  dsimp only [evalRvalueV2,evalOperandToSlotV2]
+  rw [hr]
+  rfl
+
+noncomputable def deadAlloc (cm : CallerMemory) (a : Nat) :=
+  {alloc cm (pack a) with live := false}
+noncomputable def gone (cm : CallerMemory) (a : Nat) :=
+  {mem cm (pack a) with allocations := cm.allocations ++ [deadAlloc cm a]}
+
+theorem free (cm : CallerMemory) (a : Nat) :
+    deallocateLocal (mem cm (pack a)) (.indirect (start cm)) = .ok (gone cm a) := by
+  unfold deallocateLocal deallocateStack
+  dsimp only [mem,start]
+  rw [find]
+  change Except.ok ({mem cm (pack a) with allocations := replaceAllocation (deadAlloc cm a) (cm.allocations ++ [alloc cm (pack a)])}) = _
+  rw [replaceAllocation_append_entry_nid (cm:=cm) (k:=0) (a':=deadAlloc cm a) rfl]
+  have he : replaceAllocation (deadAlloc cm a) [alloc cm (pack a)] = [deadAlloc cm a] := by
+    simp [replaceAllocation,deadAlloc,alloc]
+  rw [he]
+  rfl
+
+theorem restore {cm : CallerMemory} (hv : validCallerMemory cm = true) (a : Nat)
+    (ls : List LocalSlot) : extractReturnMemoryV2 cm (gone cm a) ls = cm := by
+  rw [extractReturnMemoryV2_of_sub_or_dead ls]
+  · exact extractCallerMemory_append _ hv
+  intro v h
+  change v ∈ cm.allocations ++ [deadAlloc cm a] at h
+  rcases List.mem_append.mp h with l|r
+  · exact .inl (mem_allocIdsOf l)
+  · have e : v = deadAlloc cm a := List.mem_singleton.mp r
+    rw [e]
+    exact .inr rfl
+
+abbrev em := LocalSlot.immediate none
+abbrev dd := LocalSlot.dead
+noncomputable abbrev beginAt (cm : CallerMemory) (n b a : Nat) :=
+  stateV2 (frameV2 0 0 0 [em,slot n,slot b,slot a,dd,dd,dd,em,em,dd,dd,dd,dd,dd]) cm (entryMemoryWithCaller cm)
+noncomputable abbrev after (cm : CallerMemory) (n b a k : Nat) :=
+  stateV2 (frameV2 0 3 0 [em,slot n,slot b,slot a,
+    .immediate (some (.optionVal (some (.scalar (word k))))),dd,dd,em,em,dd,dd,dd,dd,dd]) cm (entryMemoryWithCaller cm)
+
+theorem leading (cm : CallerMemory) {n b a : Nat} (hb : b ≤ limit) (ha : a ≤ limit) :
+    RunsToV2 program (beginAt cm n b a)
+      (stateV2 (frameV2 0 1 0 [em,slot n,slot b,slot a,.immediate (some (Spec.quotient a b)),
+         em,em,em,em,dd,dd,dd,dd,dd]) cm (entryMemoryWithCaller cm)) := by
+  exact RunsToV2.step rfl <| RunsToV2.step rfl <|
+    RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ ha) rfl rfl)) <|
+    RunsToV2.step rfl <|
+    RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hb) rfl rfl)) <|
+    RunsToV2.step (evalStepV2_coreCall_contract_ok (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl
+      (checked (entryMemoryWithCaller cm) ha hb)
+      (writePlaceV2_immediate_ok (quotient_ok b ha) rfl rfl)) <| .refl _
+
+theorem zeroEnd {cm : CallerMemory} (hv : validCallerMemory cm = true)
+    {n a : Nat} (hn : n ≤ limit) (ha : a ≤ limit) :
+    RunsV2 program (fun o => o = .returned ⟨.scalar (word n),cm⟩) (beginAt cm n 0 a) := by
+  refine runsToV2_runsV2 (leading cm (b:=0) (by decide) ha) ?_
+  exact runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step (evalStepV2_assign_local (v := .scalar ⟨.isize,true,BitVec.ofNat 128 0⟩) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+    runsV2_step (evalStepV2_switchInt_scalar (sv := ⟨.isize,true,BitVec.ofNat 128 0⟩) (target := 2) rfl rfl rfl rfl rfl rfl rfl) <|
+    runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hn) rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_done (evalStepV2_return_entry_ok hv rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+
+theorem someStart (cm : CallerMemory) {n b a : Nat} (hb : b ≤ limit) (ha : a ≤ limit) (nz : b ≠ 0) :
+    RunsToV2 program (beginAt cm n b a) (after cm n b a (a/b)) := by
+  refine runsToV2_trans (leading cm hb ha) ?_
+  simp only [Spec.quotient, ite_eq_right (fun e => False.elim (nz e))]
+  exact RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step rfl <| RunsToV2.step (evalStepV2_assign_local (v := .scalar ⟨.isize,true,BitVec.ofNat 128 1⟩) rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+    RunsToV2.step (evalStepV2_switchInt_scalar (sv := ⟨.isize,true,BitVec.ofNat 128 1⟩) (target := 3) rfl rfl rfl rfl rfl rfl rfl) <| .refl _
+
+theorem binary_ok {ts : List MirTy} {l l1 l2 : List LocalSlot} {m : MemoryState}
+    {x y : Operand} {a b res : Val} {op : BinOp} {vs : List VTableDesc} {dst : MirTy}
+    (hn : op = .eq ∨ op = .div ∨ op = .sub ∨ op = .lt ∨ op = .le ∨ op = .ne)
+    (hx : evalPrimitiveOperandV2 ts l m x = .ok (a,l1,m))
+    (hy : evalPrimitiveOperandV2 ts l1 m y = .ok (b,l2,m))
+    (h : evalBinOp op a b = .ok res) :
+    evalRvalueV2 ts l m dst (.binaryOp op x y) vs = .ok (res,l2,m) := by
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl <;> (dsimp only [evalRvalueV2]; rw [hx]; dsimp only; rw [hy]; dsimp only; rw [h])
+theorem ltok {a b : Nat} (ha : a ≤ limit) (hb : b ≤ limit) :
+    evalBinOp .lt (.scalar (word a)) (.scalar (word b)) = .ok (.bool (decide (a < b))) := by
+  change Except.ok (Val.bool (decide (decodeScalar (word a) < decodeScalar (word b)))) = _
+  rw [decode a ha,decode b hb]; simp
+
+noncomputable abbrev cmp (cm : CallerMemory) (n b a k : Nat) (p : Bool) :=
+  stateV2 (frameV2 0 3 8 [em,slot n,slot b,slot a,.indirect (start cm),dd,dd,em,em,dd,
+    .immediate (some (.ptr (addr cm))),.immediate (some (.bool p)),em,em]) cm (mem cm (pack k))
+
+theorem compared (cm : CallerMemory) {n b a k : Nat} (hn : n ≤ limit) (hk : k ≤ limit) :
+    RunsToV2 program (after cm n b a k) (cmp cm n b a k (decide (k < n))) := by
+  exact RunsToV2.step rfl <|
+    RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl (borrow cm hk rfl rfl rfl)
+      (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+    RunsToV2.step rfl <| RunsToV2.step rfl <|
+    RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl (deref cm hk rfl rfl)
+      (writePlaceDestV2_immediate_ok (chk _ hk) rfl rfl)) <|
+    RunsToV2.step rfl <|
+    RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hn) rfl rfl)) <|
+    RunsToV2.step (evalStepV2_assign_local rfl rfl rfl rfl (binary_ok (by simp) rfl rfl (ltok hk hn))
+      (writePlaceDestV2_immediate_ok rfl rfl rfl)) <| .refl _
+
+noncomputable abbrev ending (cm : CallerMemory) (n b a k r : Nat) :=
+  stateV2 (frameV2 0 6 0 [slot r,slot n,slot b,slot a,.indirect (start cm),dd,dd,em,em,dd,dd,dd,dd,dd]) cm (mem cm (pack k))
+
+theorem finalStep {cm : CallerMemory} (hv : validCallerMemory cm = true)
+    {n b a k r : Nat} :
+    RunsV2 program (fun o => o = .returned ⟨.scalar (word r),cm⟩) (ending cm n b a k r) := by
+  exact runsV2_step (evalStepV2_storageDead rfl rfl rfl rfl rfl rfl (free cm k)) <|
+    runsV2_done (evalStepV2_return_ok rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+      (by rw [restore hv])
+
+theorem finish {cm : CallerMemory} (hv : validCallerMemory cm = true)
+    {n b a k : Nat} (hn : n ≤ limit) (hk : k ≤ limit) :
+    RunsV2 program (fun o => o = .returned ⟨.scalar (word (min n k)),cm⟩) (after cm n b a k) := by
+  refine runsToV2_runsV2 (compared cm hn hk) ?_
+  by_cases h : k < n
+  · rw [decide_eq_true h, Nat.min_eq_right (Nat.le_of_lt h)]
+    exact runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl (again cm hk rfl rfl)
+        (writePlaceDestV2_immediate_ok (chk _ hk) rfl rfl)) <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hk) rfl rfl)) <|
+      runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| finalStep hv
+  · rw [decide_eq_false h, Nat.min_eq_left (Nat.le_of_not_gt h)]
+    exact runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hn) rfl rfl)) <|
+      runsV2_step rfl <| finalStep hv
+
+theorem correct (q : Query) (hv : ValidEntryArgsV2 body_0 q) :
+    WellFormedV2 (entryProgForBody program 0) q ∧ Spec.goal program q := by
+  let ctx : BodyCtx := ⟨program,0,body_0⟩
+  let cm := q.callerMem
+  have hi := ctx.initStateV2_ok_frameV2 rfl (by decide) hv
+  have hc : checkArgsMatchV2 q.args [ty,ty,ty] = true := hv.2.1
+  obtain ⟨_,_,e1,h1,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨_,_,e2,h2,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨_,_,e3,h3,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨n,rfl,hn⟩ := unpack h1
+  obtain ⟨b,rfl,hb⟩ := unpack h2
+  obtain ⟨a,rfl,ha⟩ := unpack h3
+  unfold Spec.goal
+  rw [e1,e2,e3,checkArgsMatchV2_nil_iff.mp hc] at hi ⊢
+  simp only [vbits n hn,vbits a ha,vbits b hb]
+  have hr : RunsV2 ctx.entryProg (fun o => o = .returned ⟨.scalar (word (Spec.layers n b a)),cm⟩)
+      (beginAt cm n b a) := by
+    by_cases zero : b = 0
+    · subst b
+      exact zeroEnd hv.1 hn ha
+    · simp only [Spec.layers, ite_eq_right (fun e => False.elim (zero e))]
+      exact runsToV2_runsV2 (someStart cm hb ha zero)
+        (finish hv.1 hn (Nat.le_trans (Nat.div_le_self a b) ha))
+  exact wellFormed_and_behaviorV2_of_runsV2 hi hr

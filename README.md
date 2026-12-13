@@ -6,9 +6,29 @@
 
 A general-purpose Antigravity plugin and deterministic verification toolkit for building **low-human-intervention, formally verified software improvement loops** — inspired by Lauren Tan's ("Poteto") 7-layer deterministic engineering principles and distilled from real-world production metrics in **[LeanSonic](https://github.com/tjm8874/LeanSonic)**.
 
-[日本語 README](README.ja.md) · [LeanSonic Case Study](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein Rework Analysis](examples/leansonic-vs-leanrein-rework-analysis.md)
+[日本語 README](README.ja.md) · [LeanSonic Case Study](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein Rework Analysis](examples/leansonic-vs-leanrein-rework-analysis.md) · [Go and Rust round-trip pilot](examples/roundtrip/README.md)
 
 ---
+
+## Linux verification results
+
+Follow the [Codex Cloud reproduction guide](repro/codex-cloud/README.md)
+to rebuild #16–#20 from pinned sources. With network access, run
+`python3 scripts/setup_codex_cloud.py --leanrein-gitlab` to obtain SQLite
+and libc from their pinned upstream Git tags. Omit the flag if your Go
+module proxy serves both downloads. Then run the following command offline.
+
+```sh
+python3 scripts/reproduce_codex_cloud.py --out "$(mktemp -d)/verification"
+```
+
+| Run | Verified scope |
+| --- | --- |
+| [#16](https://github.com/tjm8874/lean-verified-factory/issues/16#issuecomment-7645777766) | Go add and fits, Rust add |
+| [#17](https://github.com/tjm8874/lean-verified-factory/issues/17#issuecomment-7645902058) | Separate add, fits and remaining proofs in both languages |
+| [#18](https://github.com/tjm8874/lean-verified-factory/issues/18#issuecomment-7646045717) | Reservation predicates, composed Go step and 1,280 comparisons per language |
+| [#19](https://github.com/tjm8874/lean-verified-factory/issues/19#issuecomment-7646115609) | LeanRein generated and downstream Go budget and authorization functions |
+| [#20](examples/vram/README.md) | All ten V2 units, including the original and generated VRAM solvers, verified with the experimental Anneal checked_div extension. The unmodified pin verifies nine. 2,616 replay rows and 12 additional boundary cases |
 
 ## Core Philosophy: Deterministic Code First, Agent Judgment Last
 

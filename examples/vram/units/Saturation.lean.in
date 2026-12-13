@@ -1,0 +1,43 @@
+theorem correct (q : Query) (hv : ValidEntryArgsV2 body_0 q) :
+    WellFormedV2 (entryProgForBody program 0) q ∧
+    match q.args with
+    | [.scalar a, .scalar b] =>
+      BehaviorV2 (entryProgForBody program 0) q
+        (.returned ⟨.scalar ⟨.isize, false, BitVec.ofNat 128 (a.bits.toNat - b.bits.toNat)⟩, q.callerMem⟩)
+    | _ => False := by
+  have hc : checkArgsMatchV2 q.args [ty,ty] = true := hv.2.1
+  obtain ⟨x,y,he,hx,hy⟩ : ∃ x y, q.args = [x,y] ∧ checkValV2 x ty = true ∧ checkValV2 y ty = true := by
+    match e : q.args with
+    | [x,y] => rw [e] at hc; simp [checkArgsMatchV2] at hc; exact ⟨_,_,rfl,hc⟩
+    | [] | [_] | _::_::_::_ => rw [e] at hc; simp [checkArgsMatchV2] at hc
+  obtain ⟨a,rfl,ha⟩ := unpack hx
+  obtain ⟨b,rfl,hb⟩ := unpack hy
+  let p := entryProgForBody program 0
+  let cm := q.callerMem
+  let m := entryMemoryWithCaller cm
+  let ctx : BodyCtx := ⟨program,0,body_0⟩
+  have hi := ctx.initStateV2_ok_frameV2 rfl (by decide) hv
+  rw [he] at hi
+  have callok : execCoreCallWithMemOutcome m (.numSaturatingSub .isize false)
+      [(ty,.scalar (word a)),(ty,.scalar (word b))] ty = .ok (.scalar (word (a-b))) m := by
+    change CoreCallOutcome.ofExcept (call m (.numSaturatingSub .isize false) a b) = _
+    rw [Word64.sub m a b ha hb]; rfl
+  have step : evalStepV2 p (stateV2 (frameV2 0 0 4 [.immediate none,slot a,slot b,slot a,slot b]) cm m) =
+      .step (stateV2 (frameV2 0 1 0 [slot (a-b),slot a,slot b,.immediate none,.immediate none]) cm m) :=
+    evalStepV2_coreCall_contract_ok (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl
+      callok (writePlaceV2_immediate_ok (chk (a-b) (by omega)) rfl rfl)
+  have hr : RunsV2 p (fun o => o = .returned ⟨.scalar (word (a-b)),cm⟩)
+      (stateV2 (frameV2 0 0 0 [.immediate none,slot a,slot b,.dead,.dead]) cm m) :=
+    runsV2_step rfl <| runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok hx rfl rfl)) <|
+    runsV2_step rfl <| runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok hy rfl rfl)) <|
+    runsV2_step step <| runsV2_step rfl <| runsV2_step rfl <|
+    runsV2_done (evalStepV2_return_entry_ok hv.1 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+  have res := wellFormed_and_behaviorV2_of_runsV2 hi hr
+  refine ⟨res.1, ?_⟩
+  rw [he]
+  unfold limit at ha hb
+  simp only [word, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (show a < 2^128 by omega),
+    Nat.mod_eq_of_lt (show b < 2^128 by omega)]
+  exact res.2

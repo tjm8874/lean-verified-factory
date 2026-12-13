@@ -6,7 +6,27 @@
 
 **「エージェントの判断をできる限り決定論的コード（型・静的解析・テスト・Lean 4 形式証明・ABBA 統計ゲート）へ置き換え、人間がほとんど介入せずにコードベースが自律的にルールを守りながら改善し続ける仕組み」** を、任意のプロジェクトへ導入できる汎用 Antigravity プラグイン＋ツールキットとしてまとめたものです。
 
-[English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein 手戻り・Regression 要因分析](examples/leansonic-vs-leanrein-rework-analysis.md)
+[English README](README.md) · [LeanSonic 実証ケーススタディ](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein 手戻り・Regression 要因分析](examples/leansonic-vs-leanrein-rework-analysis.md) · [Go・Rust 往復検証の試作](examples/roundtrip/README.md)
+
+[VRAM 配置の実機検証 #20](examples/vram/README.md) では、Anneal に `usize::checked_div` を追加した実験版で、LeanSonic の原版と生成版の `solve_vram_plan` を含む全10件の V2 証明が通りました。原版はソースを変更せず、有効な64ビット入力ごとに Lean 仕様どおりの正常復帰と呼び出し元メモリの保存を証明しました。拡張前の固定版では9件が通り、原版の MIR 取得が未対応です。
+
+---
+
+## Codex Cloud で #16〜#20 を再現する
+
+作業ブランチ `codex/vram20-ops` の Factory ルートで、ネットワークを利用できるセットアップ時に `python3 scripts/setup_codex_cloud.py --leanrein-gitlab` を実行します。#19 が使う SQLite と libc を公式 GitLab から固定コミットで取得し、LeanRein の `go.sum` と照合します。通常の Go モジュールプロキシで両方を取得できる場合はオプションを省略できます。
+
+キャッシュは既定のホームディレクトリ配下に置きます。タスクでは次のコマンドをオフラインで実行できます。
+
+```sh
+out=$(mktemp -d)/verification
+python3 scripts/reproduce_codex_cloud.py --out "$out"
+cat "$out/report.json"
+```
+
+`--suite 20` を追加すると VRAM の両版だけを検査します。固定版は原版の `solve_vram_plan` だけが `checked_div` で取得できず、厳格検査が終了コード 1 で 9/10 となることを確認します。拡張版は 10/10 と終了コード 0 が必要です。拡張版は MIR 取得と Lean の実行意味論を含む信頼基盤が変わります。[必要な環境、固定リビジョン、証跡の照合手順](repro/codex-cloud/README.md) も参照してください。
+
+新規証明には過去のアーカイブも GitHub の認証も不要です。管理者が保存した原本を別途検査する場合は、[保全した2本のアーカイブ](repro/codex-cloud/evidence.sha256) を同じディレクトリに置き、セットアップ後に `python3 scripts/inspect_codex_archives.py ディレクトリ名` を実行します。原本のハッシュと、初回・復元後・補助実験も含む44件のレシートを検査します。
 
 ---
 

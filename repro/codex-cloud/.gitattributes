@@ -1,0 +1,5 @@
+# Git patch context lines include one space for an empty original line.
+checked-div.patch -text whitespace=-blank-at-eol
+anneal.commit -text
+*.sha256 text eol=lf
+downloads.lock text eol=lf

@@ -1,0 +1,15 @@
+prelude
+import Trusted.MirSemantics
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics
+def layers (n p a : Nat) := if p = 0 then n else min n (a / p)
+def goal (p : Program) (q : Query) : Prop :=
+  match q.args with
+  | [.scalar n,.scalar price,.scalar avail] =>
+    BehaviorV2 (entryProgForBody p 0) q (.returned
+      ⟨.scalar ⟨.isize,false,BitVec.ofNat 128 (layers n.bits.toNat price.bits.toNat avail.bits.toNat)⟩, q.callerMem⟩)
+  | _ => False
+def specs : SpecsV2 := ⟨fun _ _ => True, fun p =>
+  ∃ body, Trusted.MirSemantics.getElem? p.bodies 0 = some body ∧
+  ∀ q : Query, ValidEntryArgsV2 body q → goal p q⟩
+end Spec

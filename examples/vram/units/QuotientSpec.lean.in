@@ -1,0 +1,16 @@
+prelude
+import Trusted.MirSemantics
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics
+def quotient (a b : Nat) : Val :=
+  .optionVal (if b = 0 then none else some (.scalar ⟨.isize, false, BitVec.ofNat 128 (a / b)⟩))
+def goal (p : Program) (q : Query) : Prop :=
+  match q.args with
+  | [.scalar a, .scalar b] =>
+    BehaviorV2 (entryProgForBody p 0) q
+      (.returned ⟨quotient a.bits.toNat b.bits.toNat, q.callerMem⟩)
+  | _ => False
+def specs : SpecsV2 := ⟨fun _ _ => True, fun p =>
+  ∃ body, Trusted.MirSemantics.getElem? p.bodies 0 = some body ∧
+  ∀ q : Query, ValidEntryArgsV2 body q → goal p q⟩
+end Spec

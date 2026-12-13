@@ -22,10 +22,9 @@ Real-world formal verification failures in production codebases (`LeanSonic`, `L
 Instead of hand-translating critical runtime logic into Lean 4 (which invites P1/P2 drift), lower the implementation directly to Lean 4 and prove **refinement** against your high-level specification:
 
 ### Rust -> Lean 4
-- **`google/anneal`** (Apache-2.0) / **`Aeneas`** (Apache-2.0):
-  - Extracts pure Rust functions (including fixed-width `u32`/`u64`/`usize` arithmetic, saturating operations, and `const fn` layout calculators) into a functional Lean 4 model.
-  - Prove a refinement theorem `impl_fn x = spec_fn x` (or bounded equivalence under overflow/saturation) so changes to the Rust code break `lake build` immediately.
-  - Start with pure, high-leverage functions first (e.g., VRAM/KV footprint calculators, tile-bounds checks, policy evaluators) before expanding.
+- **Google Anneal** captures compiler MIR and checks a Lean theorem for an explicit scope, specification, target and compiler profile. Its alpha receipts require review of the assumptions and deferred obligations. A selected function does not cover its callers or CUDA/FFI.
+- **Aeneas** provides a separate functional translation route. Keep evidence for each tool and scope distinct.
+- The [round-trip pilot](../examples/roundtrip/README.md) shares Lean rules between Go and Rust, checks the extracted Go functions and has an opt-in Linux Anneal probe. Local Rust differential tests confer no MIR proof status.
 
 ### Go -> Lean 4
 - **`kitproj/go2lean`** (MIT):

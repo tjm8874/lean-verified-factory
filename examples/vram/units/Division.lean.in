@@ -1,0 +1,93 @@
+theorem binary_ok {ts : List MirTy} {l l1 l2 : List LocalSlot} {m : MemoryState}
+    {x y : Operand} {a b res : Val} {op : BinOp} {vs : List VTableDesc} {dst : MirTy}
+    (hn : op = .eq ∨ op = .div)
+    (hx : evalPrimitiveOperandV2 ts l m x = .ok (a,l1,m))
+    (hy : evalPrimitiveOperandV2 ts l1 m y = .ok (b,l2,m))
+    (h : evalBinOp op a b = .ok res) :
+    evalRvalueV2 ts l m dst (.binaryOp op x y) vs = .ok (res,l2,m) := by
+  rcases hn with rfl | rfl <;> (dsimp only [evalRvalueV2]; rw [hx]; dsimp only; rw [hy]; dsimp only; rw [h])
+
+set_option maxRecDepth 5000
+theorem divok {a b : Nat} (ha : a ≤ limit) (hb : b ≤ limit) (hne : b ≠ 0) :
+    evalBinOp .div (.scalar (word a)) (.scalar (word b)) = .ok (.scalar (word (a/b))) := by
+  change evalArithOp .div .isize false (decodeScalar (word a)) (decodeScalar (word b)) = _
+  rw [decode a ha, decode b hb]
+  have ne : ((b:Int) == 0) = false := by simp [hne]
+  have ht := Nat.div_le_self a b
+  unfold limit at ha
+  have raw : bvOfInt 128 (intTdiv (a:Int) (b:Int)) = BitVec.ofNat 128 (a/b) := by
+    change BitVec.ofNat 128 ((a/b) % 2^128) = _
+    rw [Nat.mod_eq_of_lt (by omega : a/b < 2^128)]
+  dsimp only [evalArithOp, truncateScalar]
+  rw [ne]
+  rw [raw, trunc _ (by omega), Nat.mod_eq_of_lt (by omega : a/b < 2^64)]
+  simp only [Bool.false_eq_true, Bool.and_false, Bool.false_and, ite_false, BinOp.isUnchecked, BinOp.isOverflowing]
+  rfl
+
+theorem minok (m : MemoryState) {a b : Nat} (ha : a ≤ limit) (hb : b ≤ limit) :
+    execCoreCallWithMemOutcome m (.cmpMin .isize false) [(ty,.scalar (word a)),(ty,.scalar (word b))] ty =
+      .ok (.scalar (word (min a b))) m := by
+  change CoreCallOutcome.ofExcept (if decide (decodeScalar (word a) ≤ decodeScalar (word b))
+    then Except.ok (Val.scalar (word a),m) else Except.ok (Val.scalar (word b),m)) = _
+  rw [decode a ha,decode b hb]
+  by_cases h : a ≤ b
+  · simp [h, Nat.min_eq_left h]; rfl
+  · simp [h, Nat.min_eq_right (show b ≤ a by omega)]; rfl
+
+theorem correct (q : Query) (hv : ValidEntryArgsV2 body_0 q) :
+    WellFormedV2 (entryProgForBody program 0) q ∧ Spec.goal program q := by
+  let ctx : BodyCtx := ⟨program,0,body_0⟩
+  let cm := q.callerMem
+  let m := entryMemoryWithCaller cm
+  have hi := ctx.initStateV2_ok_frameV2 rfl (by decide) hv
+  have hc : checkArgsMatchV2 q.args [ty,ty,ty] = true := hv.2.1
+  obtain ⟨_,_,e1,h1,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨_,_,e2,h2,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨_,_,e3,h3,hc⟩ := checkArgsMatchV2_cons_iff.mp hc
+  obtain ⟨n,rfl,hn⟩ := unpack h1
+  obtain ⟨b,rfl,hb⟩ := unpack h2
+  obtain ⟨a,rfl,ha⟩ := unpack h3
+  unfold Spec.goal
+  rw [e1,e2,e3,checkArgsMatchV2_nil_iff.mp hc] at hi ⊢
+  simp only [vbits n hn,vbits a ha,vbits b hb]
+  have eq : evalBinOp .eq (.scalar (word b)) (.scalar (word 0)) = .ok (.bool (b == 0)) := by
+    change Except.ok (Val.bool (decodeScalar (word b) == decodeScalar (word 0))) = _
+    rw [decode b hb,decode 0 (by decide)]
+    cases b <;> rfl
+  let start := stateV2 (frameV2 0 0 0 (initLocalsLoop body_0
+    [.scalar (word n),.scalar (word b),.scalar (word a)] 0 body_0.locals)) cm m
+  by_cases zero : b = 0
+  · subst b
+    have hr : RunsV2 ctx.entryProg (fun o => o = .returned ⟨.scalar (word n),cm⟩) start :=
+      runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h1 rfl rfl)) <|
+      runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_done (evalStepV2_return_entry_ok hv.1 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+    exact wellFormed_and_behaviorV2_of_runsV2 hi hr
+  · rw [show (b == 0) = false by simp [zero]] at eq
+    have hd : a / b ≤ limit := Nat.le_trans (Nat.div_le_self a b) ha
+    have hr : RunsV2 ctx.entryProg (fun o => o = .returned ⟨.scalar (word (min n (a/b))),cm⟩) start :=
+      runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h2 rfl rfl)) <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl (binary_ok (by simp) rfl rfl eq)
+        (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+      runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h3 rfl rfl)) <|
+      runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h2 rfl rfl)) <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl (binary_ok (by simp) rfl rfl eq)
+        (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+      runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl (binary_ok (by simp) rfl rfl (divok ha hb zero))
+        (writePlaceDestV2_immediate_ok (chk _ hd) rfl rfl)) <|
+      runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok h1 rfl rfl)) <|
+      runsV2_step rfl <|
+      runsV2_step (evalStepV2_assign_local rfl rfl rfl rfl rfl (writePlaceDestV2_immediate_ok (chk _ hd) rfl rfl)) <|
+      runsV2_step (evalStepV2_coreCall_contract_ok (callers := []) rfl rfl rfl rfl rfl rfl rfl rfl (minok m hn hd)
+        (writePlaceV2_immediate_ok (chk _ (by omega)) rfl rfl)) <|
+      runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <| runsV2_step rfl <|
+      runsV2_done (evalStepV2_return_entry_ok hv.1 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+    simp only [Spec.layers, ite_eq_right (fun h => False.elim (zero h))]
+    exact wellFormed_and_behaviorV2_of_runsV2 hi hr

@@ -1,0 +1,4 @@
+theorem first : project program 0 = some (branch (arg 4) (room (arg 0) (arg 2))
+    (room (lo (arg 0) (arg 1)) (hi (arg 2) (arg 3)))) := by rfl
+theorem second : project program 1 = some (branch (arg 4) (room (arg 1) (arg 3))
+    (room (lo (arg 0) (arg 1)) (hi (arg 2) (arg 3)))) := by rfl

@@ -1,0 +1,10 @@
+tree f44e80f8af721723d73ec5c12ee85e947a542f8c
+parent fa4cceef8c98c83f76a34fec744513439d46f5bb
+author Codex <codex@localhost> 1797093225 +0000
+committer Codex <codex@localhost> 1797093225 +0000
+
+[mir] Model checked division for usize in Profile v2
+
+Capture the unsigned pointer-width method and validate both operands and the Option destination. Return None on zero and the unsigned quotient otherwise. Keep symbolic evaluation unsupported. This adds a trusted operation and changes the model digest. No trust policy is relaxed.
+
+Agent-authored-by: Codex

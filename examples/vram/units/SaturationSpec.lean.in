@@ -1,0 +1,13 @@
+prelude
+import Trusted.MirSemantics
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics
+def specs : SpecsV2 := ⟨fun _ _ => True, fun p =>
+  ∃ body, Trusted.MirSemantics.getElem? p.bodies 0 = some body ∧
+  ∀ q : Query, ValidEntryArgsV2 body q →
+  match q.args with
+  | [.scalar a, .scalar b] =>
+    BehaviorV2 (entryProgForBody p 0) q
+      (.returned ⟨.scalar ⟨.isize, false, BitVec.ofNat 128 (a.bits.toNat - b.bits.toNat)⟩, q.callerMem⟩)
+  | _ => False⟩
+end Spec
