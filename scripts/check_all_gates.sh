@@ -8,6 +8,9 @@
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
 #   SSOT_MANIFEST            (optional)      — Gate 2: path to ssot_codegen.toml (Single-Location Lean SSOT guard)
+#   AUDIT_LOC_MANIFEST       (optional)      — Gate 2: trusted job's generated LOC manifest
+#   AUDIT_LOC_SHA256         (required with manifest) — independent SHA-256 from the protected job
+#   AUDIT_MAX_HUMAN_LOC / AUDIT_MAX_FILE_LOC (optional) — limits after validated accounting
 #   LEAN_COVERAGE_CONFIG     (optional)      — Gate 2: path to lean_coverage.toml (const/fn/decision Lean coverage gate)
 #   STATIC_CMD               (optional)      — Gate 2: e.g. "cargo clippy -- -D warnings"
 #   DIFF_TEST_CMD            (optional)      — Gate 3: differential / golden parity command
@@ -70,6 +73,18 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   python3 "$SCRIPT_DIR/check_immutable_core.py" --base HEAD
 else
   echo "INFO: Not a git worktree; skipping git diff immutable check."
+fi
+# Measure the candidate before any codegen command can overwrite a manual edit.
+if [ -n "${AUDIT_LOC_MANIFEST+x}${AUDIT_LOC_SHA256+x}${AUDIT_MAX_HUMAN_LOC+x}${AUDIT_MAX_FILE_LOC+x}" ]; then
+  LOC_ARGS=(--repo-root "$HYGIENE_ROOT" --manifest "${AUDIT_LOC_MANIFEST:?missing AUDIT_LOC_MANIFEST}"
+            --trusted-sha256 "${AUDIT_LOC_SHA256:?missing AUDIT_LOC_SHA256}")
+  if [ -n "${AUDIT_MAX_HUMAN_LOC+x}" ]; then
+    LOC_ARGS+=(--max-human-loc "$AUDIT_MAX_HUMAN_LOC")
+  fi
+  if [ -n "${AUDIT_MAX_FILE_LOC+x}" ]; then
+    LOC_ARGS+=(--max-file-loc "$AUDIT_MAX_FILE_LOC")
+  fi
+  python3 "$SCRIPT_DIR/measure_audit_loc.py" "${LOC_ARGS[@]}"
 fi
 if [ -n "${SSOT_MANIFEST:-}" ]; then
   python3 "$SCRIPT_DIR/check_ssot_codegen.py" --manifest "$SSOT_MANIFEST" --repo-root "$HYGIENE_ROOT"

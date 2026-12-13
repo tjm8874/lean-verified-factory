@@ -77,6 +77,10 @@ python3 -B scripts/lean_design.py check retry-guide
 
 [セットアップと実行手順](docs/GO_ROUNDTRIP.md) に沿って、Lean から生成した Go を再び Lean に変換し、元の規則との等価性を証明できます。基礎演算、予約処理、LeanRein の予算・認可判定と台帳更新が対象です。`--ssot` を指定すると、LeanRein の外部送信と承認に関わる6関数も検証し、Lean、Go、SQLite の判定を1,130件照合します。Rust ツールチェーンや GPU は不要です。
 
+### 人が監査する行数を集計する
+
+[監査行数の集計手順](docs/AUDIT_LOC.md) では、再生成したコードと検証結果を照合し、人が監査する行、同値性を証明した行、テストで確認した SQL の行を分けます。生成コードのうち、検証が及んでいない行は人の監査対象に残ります。Gate 2 で全体とファイルごとの上限も指定できます。
+
 ### 任意のリポジトリで 5 Machine Gates を実行
 ```bash
 LEAN_SPEC_DIR=spec \
