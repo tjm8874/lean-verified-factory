@@ -1,0 +1,29 @@
+{
+  "scope": "policy outputs normalized to allow=true. Labels specified before checking Lean theorems. Hand-built feasibility sample only.",
+  "sources": {
+    "Design.lean":"430c2c80bddff1774ae3f2985ddbe1942be81e7c209bdbc1dd1ebc9020a207ae",
+    "ApprovalAcl.lean":"b1176e156f56293cefd814805991f363fd3168bbe10e015a48bb895342b08b08",
+    "BudgetLedger.lean":"afa97cff8a8b3fd4965013785f94f62dbfd4c24bb8529cc04b043cbdb7819ef9"
+  },
+  "leanrein": "8c644d33fab23d43907f7a431345493b71c3561a",
+  "expected": {
+    "retryEquivalent": "equal",
+    "retryBoundary": "weaker",
+    "retryNoTemporary": "weaker",
+    "retryAddedCondition": "stronger",
+    "retryCross": "mixed",
+    "retryOutside": "weaker",
+    "reserveIgnored": "weaker",
+    "reserveStrict": "stronger",
+    "approvalHigher": "weaker",
+    "approvalLower": "stronger",
+    "auditNoFileCap": "weaker",
+    "auditStrict": "stronger"
+  },
+  "negative_controls": [
+    "Dropping last authority record or expected ID must fail",
+    "Beyond finite sample must not be treated as proven equality",
+    "A one-sided example alone must not establish inclusion",
+    "Incompatible units or unapproved baseline must not yield a pass"
+  ]
+}

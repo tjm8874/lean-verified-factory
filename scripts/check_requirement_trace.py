@@ -28,7 +28,8 @@ from requirement_data import (
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "skills/grill-human/scripts")
 )
-from interview import review
+from interview import encode, review
+from roundtrip import SCOPE, compile_lean
 
 
 def inventory_check(inv):
@@ -248,6 +249,37 @@ def compare(record, current, commit):
     }
 
 
+def reference_basis(record, plan, checkpoint):
+    """Export only a reproducible FactoryRules reference, never a human judgement."""
+    lex, graphs, _ = review(plan)
+    inv = record["inventory"]
+    sha = digest(compile_lean(lex, graphs))
+    require(inv["files"]["Design.lean"]["sha256"] == sha, "unbound reference")
+    rules = {}
+    for rule in lex["rules"]:
+        rid = rule["id"]
+        name = SCOPE + "." + rule["name"]
+        item = inv["declarations"][name]
+        require(
+            item["file"] == "Design.lean" and item["kind"] == "def", "wrong declaration"
+        )
+        units = {
+            uid: unit["role"]
+            for uid, unit in record["units"].items()
+            if any(x["rule"] == rid and x["name"] == name for x in unit["links"])
+        }
+        require("predicate" in units.values(), "missing predicate")
+        rules[rid] = units
+    return {
+        "schema": "factory.reference.v1",
+        "commit": inv["commit"],
+        "source_sha256": sha,
+        "glossary_sha256": digest(encode(lex)),
+        "checkpoint_sha256": checkpoint,
+        "rules": rules,
+    }
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     commands = p.add_subparsers(dest="action", required=True)
@@ -275,6 +307,9 @@ def main(argv=None):
     )
     prep.add_argument("--out", required=True, type=Path)
     register.add_argument("--initial", action="store_true")
+    check.add_argument(
+        "--export-basis", type=Path, help="export a verified FactoryRules reference"
+    )
     args = p.parse_args(argv)
     try:
         if args.action in ("prepare", "check"):
@@ -315,6 +350,10 @@ def main(argv=None):
             "stale interview",
         )
         report = compare(record, inv, args.commit)
+        if args.export_basis and report["status"] == "PASS":
+            basis = encoded(reference_basis(record, plan, args.checkpoint_sha256))
+            write_new(args.export_basis, basis)
+            report["basis_sha256"] = digest(basis)
         print(json.dumps(report, sort_keys=True))
         return 0 if report["status"] == "PASS" else 1
     except (
