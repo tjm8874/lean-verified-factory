@@ -1,0 +1,146 @@
+{
+  "format": 1,
+  "glossary_sha256": "43296097d9bedd09d1e2d4655611939910155327096fc20d534e8ed9fd4cb015",
+  "markdown_sha256": "03f741193bf42abf415fcb9b184198228d0166261d4cd3822376a52a1dfe199d",
+  "namespace": "FactoryRules",
+  "proof_axioms": {
+    "equiv_R01": []
+  },
+  "proof_sha256": "9044bfe97b77e90cd1d0f5c34f032a5a4ec8f19d1203350a6b43111e647c4c04",
+  "records": {
+    "canRetry": {
+      "args": {
+        "retried": "Nat",
+        "temporary": "Bool"
+      },
+      "assumptions": [],
+      "axioms": [],
+      "body": [
+        "if",
+        [
+          "eq",
+          [
+            "var",
+            "temporary"
+          ],
+          [
+            "bool",
+            true
+          ]
+        ],
+        [
+          "if",
+          [
+            "lt",
+            [
+              "var",
+              "retried"
+            ],
+            [
+              "nat",
+              3
+            ]
+          ],
+          [
+            "bool",
+            true
+          ],
+          [
+            "bool",
+            false
+          ]
+        ],
+        [
+          "bool",
+          false
+        ]
+      ],
+      "comparisons": 10,
+      "decisions": [
+        [
+          [
+            "var",
+            "temporary"
+          ],
+          2,
+          "false"
+        ],
+        [
+          [
+            "lt",
+            [
+              "var",
+              "retried"
+            ],
+            [
+              "nat",
+              3
+            ]
+          ],
+          "true",
+          "false"
+        ]
+      ],
+      "end": 8,
+      "equivalence": "equiv_R01",
+      "examples": [
+        [
+          [
+            0,
+            true
+          ],
+          "true"
+        ],
+        [
+          [
+            2,
+            true
+          ],
+          "true"
+        ],
+        [
+          [
+            3,
+            true
+          ],
+          "false"
+        ],
+        [
+          [
+            4,
+            true
+          ],
+          "false"
+        ],
+        [
+          [
+            0,
+            false
+          ],
+          "false"
+        ]
+      ],
+      "id": "R01",
+      "included": true,
+      "kind": "def",
+      "name": "FactoryRules.canRetry",
+      "observations_sha256": "8b41443645511bb10916c3a936265eca6c758623475b731e37866b29b02d53ff",
+      "sentences": [
+        "判定1　呼び出し側が一時的な失敗と判定した場合は、判定2に進む。そうでなければ、再試行しない。",
+        "判定2　再試行回数が3回未満なら、再試行する。そうでなければ、再試行しない。"
+      ],
+      "start": 4,
+      "type": "Nat → Bool → Bool"
+    }
+  },
+  "source_sha256": "430c2c80bddff1774ae3f2985ddbe1942be81e7c209bdbc1dd1ebc9020a207ae",
+  "summary": {
+    "comparisons": 10,
+    "declarations": 1,
+    "examples": 5,
+    "included": 1,
+    "rules": 1,
+    "translated_theorems": 0
+  },
+  "toolchain": "leanprover/lean4:v4.36.0"
+}

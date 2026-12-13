@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "title": "通信失敗時の再試行",
+  "request": "通信が失敗したら3回までやり直したい",
+  "questions": [
+    {"ask": "最初の送信を含めて3回ですか。最初の送信の後に3回ですか。", "answer": "最初の送信は含めず、最大3回やり直します。"},
+    {"ask": "どの失敗でも再試行しますか。", "answer": "一時的な失敗だけです。失敗の分類は呼び出し側で行います。"}
+  ],
+  "baseline": null,
+  "rules": [
+    {
+      "id": "R01",
+      "name": "canRetry",
+      "topic": "通信",
+      "question": "もう一度送信してよいか",
+      "inputs": [
+        {"name": "retried", "label": "再試行回数", "meaning": "初回の送信を除いた再送済みの回数", "type": "Nat", "unit": "回"},
+        {"name": "temporary", "label": "一時的な失敗", "type": "Bool", "predicate": "呼び出し側が一時的な失敗と判定した"}
+      ],
+      "outcomes": {"true": "再試行する", "false": "再試行しない"},
+      "sentences": [
+        "判定1　呼び出し側が一時的な失敗と判定した場合は、判定2に進む。そうでなければ、再試行しない。",
+        "判定2　再試行回数が3回未満なら、再試行する。そうでなければ、再試行しない。"
+      ],
+      "examples": [
+        {"args": [0, true], "expect": true},
+        {"args": [2, true], "expect": true},
+        {"args": [3, true], "expect": false},
+        {"args": [4, true], "expect": false},
+        {"args": [0, false], "expect": false}
+      ]
+    }
+  ]
+}

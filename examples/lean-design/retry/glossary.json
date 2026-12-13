@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "rules": [
+    {
+      "examples": [
+        {
+          "args": [
+            0,
+            true
+          ],
+          "expect": true
+        },
+        {
+          "args": [
+            2,
+            true
+          ],
+          "expect": true
+        },
+        {
+          "args": [
+            3,
+            true
+          ],
+          "expect": false
+        },
+        {
+          "args": [
+            4,
+            true
+          ],
+          "expect": false
+        },
+        {
+          "args": [
+            0,
+            false
+          ],
+          "expect": false
+        }
+      ],
+      "id": "R01",
+      "inputs": [
+        {
+          "label": "再試行回数",
+          "meaning": "初回の送信を除いた再送済みの回数",
+          "name": "retried",
+          "type": "Nat",
+          "unit": "回"
+        },
+        {
+          "label": "一時的な失敗",
+          "name": "temporary",
+          "predicate": "呼び出し側が一時的な失敗と判定した",
+          "type": "Bool"
+        }
+      ],
+      "name": "canRetry",
+      "outcomes": {
+        "false": "再試行しない",
+        "true": "再試行する"
+      },
+      "question": "もう一度送信してよいか",
+      "topic": "通信"
+    }
+  ],
+  "title": "通信失敗時の再試行"
+}

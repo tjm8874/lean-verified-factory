@@ -1,0 +1,4 @@
+interface:
+  display_name: "Grill Human"
+  short_description: "曖昧な要望を対話で絞り、Lean と判定図に変換できる日本語で合意する"
+  default_prompt: "$grill-human を使って、要望のうち判断の分かれる条件を確認し、Lean と Mermaid 付きの詳細設計書にしてください。"
