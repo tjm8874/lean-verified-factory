@@ -75,6 +75,23 @@ Distilled from `LeanRein#116` / `v1.8.0`: **never duplicate state machines, clos
 3. **Eliminate Handwritten Duplicates**: Delete handwritten transition switches and raw status/enum string literals in runtime code; enforce zero regressions in Gate 2 via `scripts/check_ssot_codegen.py` (`[[forbid_handwritten]]`).
 4. **Closed-Loop Refinement, Not Comment Specs**: Treat comments (`//lean:ensures`) only as extraction metadata, never as the specification source of truth. Prove the lowered runtime function refines the Lean IR directly.
 
+### Verified generated code and human audit limits
+
+Count every physical line against both the human audit budget and the per-file cap by default. A protected verification job may separate **only the exact source ranges that pass both checks**.
+
+1. **Zero drift.** Regenerate deterministically from the approved Lean IR in isolation. Compare every byte of each generated Go or Rust file or complete SQL region, including delimiters, with the candidate **before** running any in-place generator. Use the repository's check mode or the equivalent isolated comparison alongside `check_ssot_codegen.py`. A filename, comment, marker or clean Git diff cannot establish this condition.
+2. **Evidence for that range.** For Go or Rust, extract the regenerated code through Go2Lean or Anneal. Prove equality to the original Lean specification for **all inputs** in the declared model with the Lean kernel and replay the named theorem with `con-ron --verified`. Reject unapproved axioms, incomplete scopes, assumptions and deferred obligations. A result limited to captured MIR leaves source and deployed-binary correspondence open. For SQL, require Lean ↔ compiled runtime ↔ database parity and adversarial trigger tests against that exact schema. Record tested SQL separately from formally proved code.
+
+A partly verified file keeps every uncovered line in the human budget. Count a registered emission with no proof claim entirely there. A stale inventory, failed claim, changed evidence, unregistered marker or ambiguous boundary fails the check without awarding any credit. Bind the inventory, emitted bytes, evidence and reviewed range-to-theorem or range-to-test mapping to a manifest digest supplied independently by the protected job. See the [Gate 2 instructions and LeanRein example](AUDIT_LOC.md).
+
+**Three layers always remain under human review**
+
+| Layer | What reviewers retain |
+| --- | --- |
+| Requirements and specification | Check the original requests, exceptions, units, boundary examples and `spec/**/*.lean` together. A correct implementation can still implement the wrong requirement. Follow [#31](https://github.com/tjm8874/lean-verified-factory/issues/31) for independent requirement checks. |
+| Wiring and side effects | Review handwritten callers, adapters, transaction boundaries, failure paths and external effects. Pair AST checks of actual call sites with behavioral mutation tests and three-way execution comparisons. |
+| Trusted computing base (TCB) | Pin the generator, Go2Lean, Anneal, Lean toolchain (`lean-toolchain`), con-ron, proof bridges, audit tools, approved scopes and CI jobs. Protect these inputs, `ci/` and `.github/workflows/` with Gate 0 and human review. Keep the trust anchor outside the candidate change. |
+
 ---
 
 ## 4. Preventing Rework & Regressions in Stateful Control Planes
