@@ -43,18 +43,22 @@ open Lean in
   let env ← getEnv
   let allowed : Std.HashSet Name := Std.HashSet.ofList [`propext, `Quot.sound, `Classical.choice]
   let mut bad : Array String := #[]
-  for (declName, _) in env.constants.map₂.toList do
-    if declName.isInternal then continue
-    let axioms ← collectAxioms declName
-    for ax in axioms do
-      if !allowed.contains ax then
-        bad := bad.push s!"{{declName}}::{{ax}}"
+  let mut checked := 0
+  -- Stage 2 contains only declarations added in stdin. Audit the imported .oleans.
+  for mod in #[{module_names}] do
+    let some idx := env.getModuleIdx? mod | throwError "Missing module {{mod}}"
+    for declName in env.header.moduleData[idx.toNat]!.constNames do
+      checked := checked + 1
+      for ax in (← collectAxioms declName) do
+        if !allowed.contains ax then
+          bad := bad.push s!"{{declName}}::{{ax}}"
   if bad.isEmpty then
-    IO.println "ENV_AXIOM_AUDIT_PASS"
+    IO.println s!"ENV_AXIOM_AUDIT_PASS:{{checked}}"
   else
+    IO.println s!"ENV_AXIOM_AUDIT_FAIL:{{checked}}"
     for item in bad do
       IO.println s!"ENV_AXIOM_VIOLATION:{{item}}"
-    throw (IO.userError s!"Found {{bad.size}} unapproved axiom dependencies")
+    throwError "Found {{bad.size}} unapproved axiom dependencies"
 """
 
 
@@ -140,12 +144,22 @@ def run_env_axiom_audit(root: Path, modules: list[str]) -> dict:
     if not modules:
         return {"status": "FAIL", "violations": 1, "findings": [{"rule": "env_no_modules", "detail": "No Lean modules found to import"}]}
 
-    imports = "\n".join(f"import {m}" for m in modules)
-    script = ENV_AUDIT_LEAN_TEMPLATE.format(imports=imports)
+    # Quote each identifier in both positions, including module names that are Lean keywords.
+    names = []
+    for mod in dict.fromkeys(modules):
+        if not mod.isprintable() or "«" in mod or "»" in mod or not all(mod.split(".")):
+            return {"status": "FAIL", "violations": 1,
+                    "findings": [{"rule": "env_module_name", "detail": repr(mod)}]}
+        names.append(".".join(f"«{part}»" for part in mod.split(".")))
+    script = ENV_AUDIT_LEAN_TEMPLATE.format(
+        imports="\n".join(f"import {m}" for m in names),
+        module_names=", ".join("`" + m for m in names),
+    )
     try:
         proc = subprocess.run(
             ["lake", "env", "lean", "--stdin"],
             input=script,
+            check=False,
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -161,11 +175,16 @@ def run_env_axiom_audit(root: Path, modules: list[str]) -> dict:
         if line.startswith("ENV_AXIOM_VIOLATION:"):
             payload = line.split(":", 1)[1].strip()
             findings.append({"rule": "env_unapproved_axiom", "detail": payload})
+    counts = re.findall(r"^ENV_AXIOM_AUDIT_(PASS|FAIL):([0-9]{1,12})$", proc.stdout, re.MULTILINE)
+    checked = int(counts[0][1]) if len(counts) == 1 else 0
     if proc.returncode != 0 and not findings:
         findings.append({"rule": "env_audit_error", "detail": (proc.stderr or proc.stdout).strip()[:240]})
+    if not findings and (not checked or counts[0][0] != "PASS"):
+        findings.append({"rule": "env_audit_incomplete", "detail": "Expected a single positive declaration count"})
     return {
         "status": "PASS" if proc.returncode == 0 and not findings else "FAIL",
-        "modules_checked": len(modules),
+        "modules_checked": len(names),
+        "declarations_checked": checked,
         "violations": len(findings),
         "findings": findings,
     }
@@ -215,7 +234,8 @@ def main() -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         if res["status"] == "PASS":
-            print(f"LEAN AXIOM AUDIT PASS ({res['files_scanned']} files, 0 violations)")
+            count = f", {res['env_check']['declarations_checked']} declarations" if args.env_check else ""
+            print(f"LEAN AXIOM AUDIT PASS ({res['files_scanned']} files{count}, 0 violations)")
         else:
             print(f"LEAN AXIOM AUDIT FAIL ({res['violations']} violations in {res['files_scanned']} files):")
             for f in res["findings"]:
