@@ -8,7 +8,7 @@ A general-purpose Antigravity plugin and deterministic verification toolkit for 
 
 [日本語 README](README.ja.md) · [LeanSonic Case Study](examples/leansonic-case-study.md) · [LeanSonic vs LeanRein Rework Analysis](examples/leansonic-vs-leanrein-rework-analysis.md) · [Go and Rust round-trip pilot](examples/roundtrip/README.md)
 
-**[Roadmap](ROADMAP.md) · Continuous requirements engineering.** The planned workflow starts with research from LeanSonic and LeanRein, checks proposals against existing specifications and operational evidence, and records approved rules in Lean. The [first pilot](docs/CONTINUOUS_REQUIREMENTS.md) will report which requirements a finding affects without changing them. Both documents are in Japanese.
+**[Roadmap](ROADMAP.md) · Continuous requirements engineering.** The planned workflow starts with research from LeanSonic and LeanRein, checks proposals against existing specifications and operational evidence, and records approved rules in Lean. The [v0.19.0 offline pilot](examples/continuous-requirements/README.md) traces a correction to affected decisions. Run `python3 examples/continuous-requirements/reproduce.py --out <new-directory>` to replay two examples. It leaves Lean sources unchanged. The guide and roadmap are in Japanese.
 
 ---
 

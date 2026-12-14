@@ -1,0 +1,2 @@
+{"declaration":"LeanRein.RelationalSqlSpec.keyset_pagination_complete_and_unique","id":"demo-pages","outcome":"accepted","proposal":"pages","reason":"架空の判断。今回の行集合は固定とみなした。","simulated":true,"version":"c87f974f6b283c9357cf1fbb13f0a4cd86ce9e87"}
+{"declaration":"LeanSonic.Proofs.StreamingLexerEquiv.stream_splitAt_obs_equiv","id":"demo-chunks","outcome":"held","proposal":"chunks","reason":"架空の判断。製品コードとの対応を未確認。","simulated":true,"version":"b46230d7667f8f940b062d631982cc7daf725ddd"}
