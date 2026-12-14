@@ -281,7 +281,7 @@ if __name__ == "__main__":
             p.add_argument("pin")
         if verb == "submit":
             p.add_argument("actor", choices=("A", "B"))
-            p.add_argument("task")
+            p.add_argument("key", metavar="task")
         if verb == "collect":
             p.add_argument("output", type=Path)
     args = vars(parser.parse_args())
