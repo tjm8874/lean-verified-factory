@@ -137,6 +137,8 @@ SQL coverage recognizes paired, standalone generator comments. Marker text in pr
 
 Set `LEAN_SPEC_MUTATION=1` to test explicit guard binders one deletion at a time. To restrict the scope, generate a lock file on the approved revision with `python3 scripts/check_theorem_locks.py spec --generate --locks theorem_locks.json` and supply it as `THEOREM_LOCKS_FILE` on the candidate. Do not regenerate the baseline during verification. A surviving proof is reported as `SURVIVED`. A selection without supported binders is `NOT_APPLICABLE`. A failed proof after deletion does not establish semantic fidelity.
 
+[Proof diagnostics](examples/proof-diagnostics/README.md) read a captured `lake build` log and report failures, typed local hypotheses and the smallest supported proof range in JSON and Markdown. `python3 scripts/diagnose_proofs.py --help` lists the inputs. An independently pinned #31 witness can flag a changed boundary even after a successful build. The command never edits the project.
+
 ### Evaluate Your Own Agent / Skill Changes
 ```bash
 python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl

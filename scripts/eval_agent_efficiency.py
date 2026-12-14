@@ -120,7 +120,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate agent efficiency from transcript.jsonl.")
     parser.add_argument("transcript", help="Path to transcript.jsonl")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    parser.add_argument("--repair-plan", type=Path, help="Use strict paired repair events")
+    parser.add_argument("--repair-plan-sha256", help="Independent SHA-256 of the preregistered plan")
     args = parser.parse_args()
+
+    if args.repair_plan is not None or args.repair_plan_sha256 is not None:
+        from repair_metrics import evaluate
+
+        if not args.repair_plan or not args.repair_plan_sha256:
+            parser.error("supply both the repair plan and its independently fixed SHA-256")
+        try:
+            result = evaluate(Path(args.transcript), args.repair_plan, args.repair_plan_sha256)
+        except (KeyError, OSError, TypeError, ValueError, RecursionError):
+            print("Invalid, incomplete or unpinned repair study", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(result["status"], result["primary"])
+            for arm, metrics in result["arms"].items():
+                print(arm, json.dumps(metrics, sort_keys=True))
+        return 0 if result["status"] == "PASS" else 1
 
     report = analyze_transcript(Path(args.transcript))
     if args.json:

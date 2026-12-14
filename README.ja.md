@@ -111,6 +111,8 @@ SQL の生成区間は独立した開始行と終了行で指定します。説�
 
 定理の前提を一つずつ取り除いて証明を試すには `LEAN_SPEC_MUTATION=1` を指定します。`THEOREM_LOCKS_FILE` に `scripts/check_theorem_locks.py spec --generate --locks theorem_locks.json` で作ったファイルを渡すと、記録済みの定理だけを調べます。ロックは承認した版で作り、候補の検査中に作り直さないでください。削除しても証明が通る前提は `SURVIVED`、対応する形式の前提がなければ `NOT_APPLICABLE` と表示します。削除後のビルド失敗だけでは、元の要求に合っているかは判断できません。
 
+[証明の局所診断](examples/proof-diagnostics/README.md)では、`lake build` のログから失敗箇所、型、使える仮定、変更候補の範囲を JSON と Markdown にまとめます。ビルドに成功しても、#31 で確認済みの反例から境界のずれを検出できます。ソースは変更しません。
+
 ### スキル・モデル変更の効果を定量評価
 ```bash
 python3 scripts/eval_agent_efficiency.py path/to/transcript.jsonl

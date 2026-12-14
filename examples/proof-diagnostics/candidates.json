@@ -1,0 +1,10 @@
+{
+  "T01": "by\n    refine ⟨?_, ?_⟩\n    · exact Int.ofNat n.succ\n    · rfl",
+  "T02": "by\n    exact Nat.le_of_lt h",
+  "T03": "by\n    refine ⟨?_, ?_⟩\n    · exact z.toNat\n    · exact Int.toNat_of_nonneg hz",
+  "T04": "by\n    exact Nat.ne_of_gt h",
+  "T05": "by\n    exact Nat.le_of_lt h",
+  "T06": "by\n    refine ⟨?_, ?_⟩\n    · exact (n : Int) + (m : Int)\n    · rfl",
+  "T07": "by\n    exact Nat.ne_of_gt positive",
+  "T08": "by\n    refine ⟨?_, ?_⟩\n    · exact n * 2\n    · rfl"
+}
