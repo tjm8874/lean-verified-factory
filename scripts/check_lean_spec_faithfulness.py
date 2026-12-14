@@ -33,7 +33,7 @@ from check_lean_axioms import lean_module_names, strip_lean_comments
 from check_theorem_locks import mutation_scope
 
 DECL_START_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.']+)"
+    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+(«[^»\n]+»|[\w.']+)"
 )
 ANY_TOP_DECL_RE = re.compile(
     r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|local|scoped)\s+)*"
@@ -713,7 +713,7 @@ def generate_premise_mutants(
     mutants: list[dict] = []
     # Match single- or multi-line `theorem/lemma <name> <binders> : <concl> :=`
     decl_re = re.compile(
-        r"(?m)^([ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.']+)\s*)(.*?)(:=)",
+        r"(?m)^([ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+(«[^»\n]+»|[\w.']+)\s*)(.*?)(:=)",
         re.DOTALL,
     )
     prop_guard_re = re.compile(r"(<=|≤|>=|≥|<|>|=|!=|≠|\bNeZero\b|\bFalse\b)")

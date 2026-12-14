@@ -1228,18 +1228,41 @@ SQL_CHECK_RE = re.compile(r"\bCHECK\s*\(", re.IGNORECASE)
 SQL_WHEN_RE = re.compile(r"\bWHEN\s+", re.IGNORECASE)
 
 
+# A marker is a whole SQL comment outside a string, a quoted identifier or a
+# block comment. The optional generator notice belongs on the opening line.
+_SQL_LEXEMES = re.compile(
+    r"""--[^\n]*|/\*.*?(?:\*/|\Z)|'(?:''|[^'])*(?:'|\Z)|"(?:""|[^"])*(?:"|\Z)"""
+    r"|`[^`]*(?:`|\Z)|\[[^\]]*(?:\]|\Z)",
+    re.DOTALL,
+)
+_SQL_REGION = re.compile(
+    r"-- (BEGIN|END) ((?:LEAN-)?GENERATED(?: [A-Z][A-Z0-9_-]*)*)( \(DO NOT EDIT(?:; .*)?\))?"
+)
+
+
 def _sql_generated_line_set(lines: list[str]) -> set[int]:
-    gen_lines: set[int] = set()
-    in_gen = False
-    for idx, line in enumerate(lines, start=1):
-        upper = line.upper()
-        if "BEGIN LEAN-GENERATED" in upper or "BEGIN GENERATED" in upper:
-            in_gen = True
-        if in_gen:
-            gen_lines.add(idx)
-        if "END LEAN-GENERATED" in upper or "END GENERATED" in upper:
-            in_gen = False
-    return gen_lines
+    text = "\n".join(lines)
+    offsets = _line_offsets(text)
+    opened: tuple[str, int] | None = None
+    result: set[int] = set()
+    for token in _SQL_LEXEMES.finditer(text):
+        match = _SQL_REGION.fullmatch(token.group().rstrip())
+        if not match or text[text.rfind("\n", 0, token.start()) + 1:token.start()].strip():
+            continue
+        line = _offset_to_line(offsets, token.start())
+        kind, label, note = match.groups()
+        if kind == "BEGIN":
+            if opened or result:
+                raise ValueError(f"duplicate SQL generation marker on line {line}")
+            opened = (label, line)
+        else:
+            if not opened or label != opened[0] or note:
+                raise ValueError(f"unmatched SQL generation marker on line {line}")
+            result.update(range(opened[1], line + 1))
+            opened = None
+    if opened:
+        raise ValueError(f"unterminated SQL generation marker on line {opened[1]}")
+    return result
 
 
 def _mask_sql_comments(text: str) -> str:
@@ -1272,7 +1295,10 @@ def parse_sql_file(
     rel_path: str, text: str, is_generated: bool
 ) -> tuple[list[ConstRecord], list[FuncRecord], list[DecisionRecord]]:
     raw_lines = text.splitlines()
-    gen_lines = _sql_generated_line_set(raw_lines)
+    try:
+        gen_lines = _sql_generated_line_set(raw_lines)
+    except ValueError as exc:
+        raise ValueError(f"{rel_path}: {exc}") from exc
     masked = _mask_sql_comments(text)
     offs = _line_offsets(masked)
 
@@ -1560,7 +1586,8 @@ def measure_repository(
                 go_entries.append((rel, fp, cfg_gen))
             else:
                 text = fp.read_text(encoding="utf-8", errors="replace")
-                hdr_gen = _is_generated_header(text)
+                # An inline SQL generator notice cannot classify an entire schema.
+                hdr_gen = suf != ".sql" and _is_generated_header(text)
                 cls = _classify_candidate_file(rel, hdr_gen, excl, crit_globs, gen_globs)
                 scope_manifest.append(cls)
                 is_gen = cls["generated"]
@@ -1934,20 +1961,24 @@ def main() -> int:
             extracted_functions = list(cov["extracted_functions"])
         thresholds = {k: float(v) for k, v in cfg.get("thresholds", {}).items()}
 
-    report = measure_repository(
-        repo_root=repo_root,
-        spec_dir=spec_dir,
-        exclude_globs=exclude_globs,
-        critical_globs=critical_globs or None,
-        generated_globs=generated_globs,
-        extracted_functions=extracted_functions,
-        thresholds=thresholds or None,
-        baseline_path=Path(args.baseline) if args.baseline else None,
-        ratchet=args.ratchet,
-        ratchet_tolerance=args.ratchet_tolerance,
-        use_go_ast=not args.no_go_ast,
-        require_go_ast=args.require_go_ast,
-    )
+    try:
+        report = measure_repository(
+            repo_root=repo_root,
+            spec_dir=spec_dir,
+            exclude_globs=exclude_globs,
+            critical_globs=critical_globs or None,
+            generated_globs=generated_globs,
+            extracted_functions=extracted_functions,
+            thresholds=thresholds or None,
+            baseline_path=Path(args.baseline) if args.baseline else None,
+            ratchet=args.ratchet,
+            ratchet_tolerance=args.ratchet_tolerance,
+            use_go_ast=not args.no_go_ast,
+            require_go_ast=args.require_go_ast,
+        )
+    except (RuntimeError, ValueError) as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
 
     if args.write_json:
         Path(args.write_json).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

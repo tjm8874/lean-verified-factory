@@ -11,58 +11,72 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
-
-from check_lean_axioms import strip_lean_comments
-
-THEOREM_DECL_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([\w.']+)\s*(.*?):="
-)
-
-
-def normalize_ws(s: str) -> str:
-    return re.sub(r"\s+", " ", s).strip()
 
 
 def statement_sha256(sig: str) -> str:
-    return hashlib.sha256(normalize_ws(sig).encode("utf-8")).hexdigest()
+    """Hash the parser's normalized tokens. Literal whitespace is significant."""
+    return hashlib.sha256(sig.encode("utf-8")).hexdigest()
+
+
+def parse_theorems(sources: dict[str, str]) -> dict[str, list[dict]]:
+    """Parse an immutable batch as data, using only the trusted helper's grammar."""
+    helper = Path(__file__).resolve().with_name("theorem_signatures.lean")
+    with tempfile.TemporaryDirectory(prefix="factory-locks-") as tmp:
+        batch = Path(tmp) / "sources.json"
+        batch.write_text(json.dumps(list(sources.items()), ensure_ascii=False), encoding="utf-8")
+        env = dict(os.environ, FACTORY_LOCK_INPUT=str(batch))
+        env.pop("LEAN_PATH", None)
+        try:
+            proc = subprocess.run(
+                ["lean", str(helper)], cwd=tmp, env=env, capture_output=True, text=True,
+                timeout=120, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"Lean parser unavailable: {exc}") from exc
+    if proc.returncode:
+        raise ValueError(f"Lean parser failed: {(proc.stdout or proc.stderr)[-600:].strip()}")
+    rows = json.loads(proc.stdout, object_pairs_hook=_unique_fields)
+    if not isinstance(rows, list) or len(rows) != len(sources):
+        raise ValueError("Incomplete Lean file inventory")
+    files = {}
+    for (rel, src), row in zip(sources.items(), rows):
+        if not isinstance(row, dict) or row.get("file") != rel or not isinstance(row.get("declarations"), list):
+            raise ValueError(f"Invalid Lean file entry for {rel}")
+        size = len(src.encode("utf-8"))
+        end = 0
+        for d in row["declarations"]:
+            if not isinstance(d, dict) or any(
+                not isinstance(d.get(field), str) or not d[field].strip() for field in ("name", "signature")
+            ):
+                raise ValueError(f"Invalid Lean declaration in {rel}")
+            a, b = d.get("proof_start"), d.get("proof_end")
+            if type(a) is not int or type(b) is not int or not end <= a < b <= size:
+                raise ValueError(f"Unknown Lean proof boundary in {rel}")
+            end = b
+        files[rel] = row["declarations"]
+    return files
 
 
 def extract_theorem_signatures(root: Path) -> dict[str, dict]:
-    """Extract normalized theorem/lemma signatures across all .lean files under root."""
-    out: dict[str, dict] = {}
-    for fp in sorted(root.rglob("*.lean")):
-        if ".lake" in fp.parts or fp.name == "lakefile.lean":
-            continue
-        rel = fp.relative_to(root).as_posix()
-        cleaned = "\n".join(line for _, line in strip_lean_comments(fp.read_text(encoding="utf-8", errors="replace")))
-        # Join multi-line declarations up to `:=`
-        buf: list[str] = []
-        in_decl = False
-        for line in cleaned.splitlines():
-            s = line.strip()
-            if not in_decl and re.match(r"^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+", s):
-                in_decl = True
-                buf = [s]
-            elif in_decl:
-                buf.append(s)
-            if in_decl and ":=" in line:
-                joined = " ".join(buf)
-                m = THEOREM_DECL_RE.match(joined)
-                if m:
-                    name = m.group(1)
-                    if name in out:
-                        raise ValueError(f"Ambiguous theorem name in lock inventory: {name}")
-                    sig = normalize_ws(m.group(2))
-                    out[name] = {
-                        "file": rel,
-                        "signature": sig,
-                        "sha256": statement_sha256(sig),
-                    }
-                in_decl = False
-                buf = []
+    """Extract the complete binder and type syntax of each theorem or lemma."""
+    sources = {
+        fp.relative_to(root).as_posix(): fp.read_text(encoding="utf-8")
+        for fp in sorted(root.rglob("*.lean"))
+        if ".lake" not in fp.parts and fp.name != "lakefile.lean"
+    }
+    out = {}
+    for rel, declarations in parse_theorems(sources).items():
+        for decl in declarations:
+            name, sig = decl["name"], decl["signature"]
+            if name in out:
+                raise ValueError(f"Ambiguous theorem name in lock inventory: {name}")
+            out[name] = {"file": rel, "signature": sig, "sha256": statement_sha256(sig)}
     return out
 
 
