@@ -25,6 +25,12 @@ LeanSonic と LeanRein の論文・新知見リサーチが出発点になる。
 
 [実現プランと最初の再現手順](docs/CONTINUOUS_REQUIREMENTS.md) に、記録する項目、担当者の権限、テストケースと評価方法をまとめた。
 
+## 証明した規則をそのまま実行する
+
+段階4で実装も Lean で書ける場合は、v0.21.0 の [Lean Native](examples/lean-native/README.ja.md) を使う。判定関数を定理と実装で共有し、コンパイラの中間表現で `main` からの呼び出し経路を確認する。ビルドした実行ファイルに境界値を渡し、入出力とファイルの SHA-256 を記録する。
+
+最初の適用先は [LeanRein v2](https://github.com/tjm8874/LeanRein)。予算の予約や精算の判定を対象にする。SQLite への保存や外部サービスとの通信は個別に試験する。Go・Rust の実装には引き続き往復検証を使う。
+
 ## 現在の土台と並行作業
 
 v0.18.0 までに、[要望の確認と詳細設計書の生成](examples/lean-design/README.md)、[要求台帳](docs/REQUIREMENT_TRACE.md)、[許可条件の比較](docs/SPEC_DELTA.md)、[独立評価の集計](docs/REQUIREMENT_REVIEW.md) を個別に実装した。継続的な合意形成と運用への組み込みはこれから検証する。

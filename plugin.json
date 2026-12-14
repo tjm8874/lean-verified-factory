@@ -1,14 +1,15 @@
 {
   "name": "lean-verified-factory",
   "displayName": "Lean-Verified Auto-Improvement Factory",
-  "version": "0.20.0",
-  "description": "Deterministic 5-Gate software auto-improvement harness combining Lean 4 formal proofs, immutable-core guards, atomic batched code I/O, Nsys+SASS+NCU CUDA structural & source-anchored precision next-action state machine, ABBA statistical gates, controlled Japanese interviews, Lean-derived Mermaid guides, and agent efficiency evals (modeled on LeanSonic).",
+  "version": "0.21.0",
+  "description": "Deterministic 5-Gate software auto-improvement harness combining Lean 4 formal proofs, Lean Native executable checks, immutable-core guards, atomic batched code I/O, Nsys+SASS+NCU CUDA structural & source-anchored precision next-action state machine, ABBA statistical gates, controlled Japanese interviews, Lean-derived Mermaid guides, and agent efficiency evals (modeled on LeanSonic).",
   "logo": "assets/logo.svg",
   "author": "tjm8874",
   "homepage": "https://github.com/tjm8874/lean-verified-factory",
   "repository": "https://github.com/tjm8874/lean-verified-factory",
   "suggestedPrompts": [
     "Bootstrap the 5 Machine Gates and Lean 4 axiom audit in this repository",
+    "Run the Lean Native example and show which proved rule the executable calls, the probe results and the binary digest",
     "Run check_all_gates.sh and summarize any deterministic gate failures",
     "Evaluate agent efficiency and turn-loop regressions on recent transcripts",
     "$grill-human で要望の境界と例外を確認し、Lean と Mermaid 付きの詳細設計書を作成してください"

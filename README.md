@@ -77,6 +77,18 @@ python3 -B scripts/lean_design.py check retry-guide
 
 The demo uses a fictional interview, Python 3.12+ and Lean 4.36.0 via elan. The [walkthrough in Japanese](examples/lean-design/README.md) covers revisions, supported decisions, and the optional offline HTML viewer.
 
+### Compile a proved rule into a Lean executable
+
+[Lean Native](examples/lean-native/README.md) builds a fresh Lake target, checks that the theorem names the rule and traces the compiled calls from `main` to that same definition. It then runs the binary and records each result and the binary's SHA-256. [LeanRein v2](https://github.com/tjm8874/LeanRein) is the first integration target.
+
+```sh
+out="$(mktemp -d)/checked"
+python3 -B scripts/check_lean_native.py --project examples/lean-native --out "$out"
+"$out/bin/quota" 7 3 10
+```
+
+This prints `allow`. With a request of 4 it prints `deny`. The proof covers the named policy. The compiler, IO, and behavior outside the recorded probes still need separate review.
+
 ### Check Lean → Go → Lean
 
 Use Python 3.12+, Go 1.24+ and elan. The [round-trip guide (Japanese)](docs/GO_ROUNDTRIP.md)

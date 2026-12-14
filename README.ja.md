@@ -87,6 +87,18 @@ python3 -B scripts/lean_design.py check retry-guide
 
 [独立評価の手順](docs/REQUIREMENT_REVIEW.md)に沿って、Lean を読んだ担当の説明と、原文に照らした別担当の判断を別々に確定します。機械判定を開示するのは両方の署名を確認した後です。`python3 -B examples/requirement-review/demo.py` は架空の例を使います。判定結果は報告専用です。
 
+### 証明した規則を Lean の実行ファイルから呼び出す
+
+[Lean Native](examples/lean-native/README.ja.md) は、定理の命題に現れる判定関数を、実行ファイルの入口 `main` から呼び出せるか調べます。ビルドした実行ファイルで入力例を試し、結果とファイルの SHA-256 を記録します。最初の適用先は [LeanRein v2](https://github.com/tjm8874/LeanRein) です。
+
+```sh
+out="$(mktemp -d)/checked"
+python3 -B scripts/check_lean_native.py --project examples/lean-native --out "$out"
+"$out/bin/quota" 7 3 10
+```
+
+使用済みの7に申請分の3を足すと上限の10に収まり、`allow` が返ります。申請分を4にすると `deny` になります。証明の対象は判定規則です。コンパイラや入出力の正しさ、入力例にない場面での動作は別に確認します。
+
 ### Lean → Go → Lean の巡回検証
 
 [セットアップと実行手順](docs/GO_ROUNDTRIP.md) に沿って、Lean から生成した Go を再び Lean に変換し、元の規則との等価性を証明できます。基礎演算、予約処理、LeanRein の予算・認可判定と台帳更新が対象です。`--ssot` を指定すると、LeanRein の外部送信と承認に関わる6関数も検証し、Lean、Go、SQLite の判定を1,130件照合します。Rust ツールチェーンや GPU は不要です。

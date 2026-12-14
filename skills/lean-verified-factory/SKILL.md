@@ -2,7 +2,7 @@
 name: lean-verified-factory
 description: >-
   Deterministic autonomous software improvement workflow backed by Lean 4 formal
-  proofs, immutable-core guards, differential parity tests, ABBA statistical
+  proofs, Lean Native executable checks, immutable-core guards, differential parity tests, ABBA statistical
   benchmarking, and clean-room external scouting. Use when setting up or running
   high-autonomy, low-human-intervention engineering loops on any codebase.
 ---
@@ -12,6 +12,12 @@ description: >-
 Replace vague agent judgment with deterministic code gates. Keep agent discretion strictly to architecture, clean-room synthesis, and root-cause debugging.
 
 For a Japanese request with an ambiguous threshold or exception, use [grill-human](../grill-human/SKILL.md). Agree on concrete examples before generating Lean. Use `scripts/lean_design.py` to recover the decision guide from trusted Lean definitions. The equality proof covers the supported decision function. Keep independent checks of the human interpretation and the deployed implementation.
+
+## Lean Native
+
+For a trusted Lean application, use [Lean Native](../../examples/lean-native/README.md) to ship the same rule that the theorem mentions. Keep the policy pure. Give its caller a direct reference and retain both names in compiler IR with `@[noinline]`. Review theorem statements, boundary cases and any vendored dependencies before running the build.
+
+Run `python3 -B scripts/check_lean_native.py --project native --out "$(mktemp -d)/checked"` alongside the project's existing gates. Match the shipped file to the receipt's SHA-256. Report the named theorems, static IR paths, exact process probes and unverified IO separately. Keep existing parity checks for implementations in other languages.
 
 ## Architecture (7-Layer Stack)
 
