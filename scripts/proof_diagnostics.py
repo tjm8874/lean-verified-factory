@@ -12,7 +12,8 @@ STOP = re.compile(r"^(?:\w+: |Some required targets|[✖✔⚠]|- \S|Build compl
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 IDENT = r"[A-Za-z_][A-Za-z_0-9']*"
 ATOM = rf"(?:{IDENT}|[0-9]+)"
-GUARD = re.compile(rf"({IDENT}) : ({ATOM}) (<|≤|≠) ({ATOM})")
+ORDER = re.compile(rf"({ATOM}) (<|>|≤|≥|≠) ({ATOM})")
+GUARD = re.compile(rf"({IDENT}) : ({ORDER.pattern})")
 LIMIT = 80
 
 
@@ -34,9 +35,23 @@ def messages(log):
         yield current
 
 
+def normalize_order(expression):
+    match = ORDER.fullmatch(expression)
+    if not match:
+        return None
+    left, op, right = match.groups()
+    # Lean prints Nat.ge as ≥, while an equivalent goal can use ≤.
+    if op in (">", "≥"):
+        return right, {"≥": "≤", ">": "<"}[op], left
+    return left, op, right
+
+
 def guard(lines, goal):
     """Use an actual local fact in one Nat goal, never invent an extra premise."""
     if sum(x.startswith("⊢ ") for x in lines) != 1:
+        return None
+    target = normalize_order(goal)
+    if not target:
         return None
     naturals = set()
     for line in lines:
@@ -46,14 +61,17 @@ def guard(lines, goal):
         hypothesis = GUARD.fullmatch(line)
         if not hypothesis:
             continue
-        name, left, op, right = hypothesis.groups()
-        if not all(x.isdecimal() or x in naturals for x in (left, right)):
+        name, expression = hypothesis.group(1, 2)
+        left, op, right = normalize_order(expression)
+        if not naturals.intersection((left, right)) or not all(
+            x.isdecimal() or x in naturals for x in (left, right)
+        ):
             continue
-        if goal == f"{left} {op} {right}":
+        if target == (left, op, right):
             return line, f"exact {name}"
-        if op == "<" and goal == f"{left} ≤ {right}":
+        if op == "<" and target == (left, "≤", right):
             return line, f"exact Nat.le_of_lt {name}"
-        if op == "<" and left == "0" and goal == f"{right} ≠ 0":
+        if op == "<" and left == "0" and target == (right, "≠", "0"):
             return line, f"exact Nat.ne_of_gt {name}"
     return None
 
@@ -214,6 +232,20 @@ def diagnose(root, log, exit_code, locks=None):
         locate(item, sources, parsed, pins, counts)
         findings.append(item)
     require(exit_code != 0 or not findings, "build status contradicts error log")
+    if not parsed:
+        for item in findings:
+            item["inventory_reason"] = (
+                "構文解析に失敗したか、対象の Lean ファイルがありません。"
+            )
+        if not findings and not exit_code:
+            findings.append(
+                {
+                    "kind": "UNCLASSIFIED",
+                    "severity": "incomplete",
+                    "editable": None,
+                    "reason": "構文解析に失敗したか、対象の Lean ファイルがありません。証明の範囲は未確認です。",
+                }
+            )
     if exit_code and not findings:
         findings.append(finding(None, None, None, ["位置情報のないビルド失敗です。"]))
     for path, declarations in parsed.items():

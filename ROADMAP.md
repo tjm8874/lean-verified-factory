@@ -31,4 +31,4 @@ v0.18.0 までに、[要望の確認と詳細設計書の生成](examples/lean-d
 
 - [#31](https://github.com/tjm8874/lean-verified-factory/issues/31) で非公開80件の評価と運用 CI の負担を確認した。公開の試作例はこの80件に数えない。
 - [#41](https://github.com/tjm8874/lean-verified-factory/issues/41) では定理の命題が途中で切れる問題を v0.18.2 で修正した。旧版で不完全だったロックは、承認済みの原本から作り直す。
-- [#34](https://github.com/tjm8874/lean-verified-factory/issues/34) の局所修復診断は、証明に失敗したときに使う。修復のために要求を緩める場合は、新しい変更案として扱う。
+- [#34 の局所診断](examples/proof-diagnostics/README.md)を v0.20.0 で追加した。証明の修正候補と、仕様の確認が必要な反例を分けて示す。開発例8件では通常ログと同じ成功率・修復回数だった。

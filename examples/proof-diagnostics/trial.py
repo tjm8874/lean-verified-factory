@@ -270,11 +270,95 @@ def collect(folder, pin, output):
     write_new(output, b"".join(map(encoded, events)))
 
 
+def replay(folder, pin):
+    """Reconstruct the published trial from the archived RHS terms, without an agent."""
+    from check_lean_spec_faithfulness import lint_lean_dir
+    from repair_metrics import evaluate
+
+    plan = pinned_json(HERE / "plan.json", pin)
+    metrics = evaluate(HERE / "events.jsonl", HERE / "plan.json", pin)
+    require(
+        plan["axioms"] == sorted(STANDARD_AXIOMS) and plan["toolchain"] == TOOLCHAIN,
+        "audit drift",
+    )
+    exercises = pinned_json(HERE / "tasks.json", plan["tasks_sha256"])
+    candidates = read_json(HERE / "candidates.json")
+    references, blocks, locks = {}, [], []
+    for exercise, task in zip(exercises, plan["tasks"], strict=True):
+        key = task["id"]
+        require(key == exercise["id"], "task order changed")
+        for field in ("source", "expected", "reference"):
+            require(
+                digest(exercise[field].encode()) == task[field + "_sha256"],
+                "changed exercise",
+            )
+        span = task["span"]
+        original = exercise["source"].encode()
+        result = (
+            original[: span["start"]]
+            + candidates[key].encode()
+            + original[span["end"] :]
+        )
+        for run in metrics["tasks"][key].values():
+            require(
+                run["result"] == "success"
+                and len(run["attempts"]) == 1
+                and run["attempts"][0]["candidate_sha256"] == digest(result),
+                "archive does not match both accepted submissions",
+            )
+        local_check(exercise["source"], result.decode(), span, task["statement_sha256"])
+        references[key] = exercise["reference"]
+        blocks.append(
+            result.decode().removeprefix("import Std\n\n") + "\n" + exercise["expected"]
+        )
+
+    for key, declarations in parse_theorems(references).items():
+        (decl,) = declarations
+        sha = statement_sha256(decl["signature"])
+        require(
+            sha == next(t["statement_sha256"] for t in plan["tasks"] if t["id"] == key),
+            "reference drift",
+        )
+        locks.append(
+            {"file": "Repairs.lean", "theorem": decl["name"], "statement_sha256": sha}
+        )
+    raw = "import Std\n\n" + "\n".join(blocks)
+    with tempfile.TemporaryDirectory() as temp:
+        tmp = Path(temp)
+        write_new(tmp / "Repairs.lean", raw.encode())
+        findings = lint_lean_dir(tmp)["findings"]
+        require(
+            [(x["theorem"], x["rule"]) for x in findings]
+            == [("capDiff", "unguarded_nat_sub")],
+            "unexpected findings on unannotated exercise archive",
+        )
+    # Only this extra release fixture receives the documented, line-specific explanation.
+    # The exercise, submitted proof, comparison scores and proposition hashes stay fixed.
+    header = "theorem capDiff (n cap : Nat) (h : n < cap) : n - cap = 0 := by"
+    require(raw.count(header) == 1, "unexpected saturation example")
+    module = raw.replace(
+        header,
+        header
+        + " -- allow-unguarded: T05 explicitly proves Nat.sub saturates at zero when n < cap.",
+    )
+    folder.mkdir(mode=0o700)
+    write_new(folder / "Repairs.lean", module.encode())
+    write_new(folder / "lean-toolchain", (TOOLCHAIN + "\n").encode())
+    write_new(folder / "lakefile.toml", PROJECT.replace(b"Trial", b"Repairs"))
+    write_new(
+        folder / "locks.json",
+        encoded({"schema_version": "theorem_locks.v1", "locks": locks}),
+    )
+    print(
+        "Verified all 16 archived results. Raw T05 intentionally tests Nat.sub saturation. See the line-specific note in Repairs.lean."
+    )
+
+
 if __name__ == "__main__":
     os.environ["ELAN_TOOLCHAIN"] = TOOLCHAIN
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for verb in ("prepare", "submit", "collect"):
+    for verb in ("prepare", "submit", "collect", "replay"):
         p = sub.add_parser(verb)
         p.add_argument("folder", type=Path)
         if verb != "prepare":
@@ -286,4 +370,6 @@ if __name__ == "__main__":
             p.add_argument("output", type=Path)
     args = vars(parser.parse_args())
     command = args.pop("command")
-    {"prepare": prepare, "submit": submit, "collect": collect}[command](**args)
+    {"prepare": prepare, "submit": submit, "collect": collect, "replay": replay}[
+        command
+    ](**args)
