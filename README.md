@@ -131,6 +131,10 @@ DIFF_TEST_CMD="cargo test --release" \
 
 Set `LEAN_ENV_SPEC_AUDIT=1` to inspect compiled theorem types after a successful Lake build. Use `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` for per-module declaration and theorem counts, including modules without theorems.
 
+Generating and verifying theorem locks requires Lean 4.36.0. The parser reads the full binder and type syntax, including `:=` in defaults and `let` expressions. Proof-only edits pass. Unsupported syntax stops verification. If an old lock was truncated, regenerate it on the original approved revision and review the difference. Check changes to referenced definitions and section variables separately.
+
+SQL coverage recognizes paired, standalone generator comments. Marker text in prose, strings or block comments grants no credit. Use `generated_globs` to declare wholly generated SQL files.
+
 Set `LEAN_SPEC_MUTATION=1` to test explicit guard binders one deletion at a time. To restrict the scope, generate a lock file on the approved revision with `python3 scripts/check_theorem_locks.py spec --generate --locks theorem_locks.json` and supply it as `THEOREM_LOCKS_FILE` on the candidate. Do not regenerate the baseline during verification. A surviving proof is reported as `SURVIVED`. A selection without supported binders is `NOT_APPLICABLE`. A failed proof after deletion does not establish semantic fidelity.
 
 ### Evaluate Your Own Agent / Skill Changes

@@ -115,10 +115,10 @@ class CoverageTests(unittest.TestCase):
 
     def test_unicode_and_comments_preserve_exact_mutation(self):
         text = "/-\ntheorem ghost (h : False) : False := h\n-/\n" + (
-            "theorem 上限 (n : Nat) /- inline -/ (h : n ≤ 9) : n < 10 := by omega\n"
+            "theorem «上限» (n : Nat) /- inline -/ (h : n ≤ 9) : n < 10 := by omega\n"
         )
         self.source.write_text(text)
-        self.assertEqual(self.generate()["locks"][0]["theorem"], "上限")
+        self.assertEqual(self.generate()["locks"][0]["theorem"], "«上限»")
         cases = spec.generate_premise_mutants(text)
         self.assertEqual(len(cases), 1)
         self.assertEqual(cases[0]["mutated_source"], text.replace("(h : n ≤ 9)", ""))
