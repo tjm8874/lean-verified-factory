@@ -40,6 +40,25 @@ private def signature (id sig : Syntax) : IO String := do
     prev := some stop
   return value
 
+-- Only an expression to the right of := is an edit candidate. The declaration,
+-- any typed have binder, trailing where clause and surrounding tactics stay fixed.
+private partial def haveBodies (s : Syntax) (rows : Array Json := #[]) : Array Json := Id.run do
+  let mut acc := rows
+  if s.isOfKind `Lean.Parser.Tactic.tacticHave__ then
+    let decl := s[2][0]
+    if decl.isOfKind `Lean.Parser.Term.letIdDecl && decl[3].isAtom &&
+        decl[3].getAtomVal == ":=" && !decl[2].getArgs.isEmpty then
+      if let (some a, some b) := (decl[4].getPos?, decl[4].getTailPos?) then
+        acc := acc.push (Json.mkObj [("start", toJson a.byteIdx), ("end", toJson b.byteIdx)])
+  return s.getArgs.foldl (fun prev child => haveBodies child prev) acc
+
+private def editBody (body : Syntax) : Json := Id.run do
+  if body.isOfKind `Lean.Parser.Command.declValSimple && body[0].getAtomVal == ":=" then
+    if let (some a, some b) := (body[1].getPos?, body[1].getTailPos?) then
+      return Json.mkObj [("start", toJson a.byteIdx), ("end", toJson b.byteIdx),
+        ("haves", Json.arr (haveBodies body[1]))]
+  return Json.null
+
 private def entry (file : String) (id sig body : Syntax) : IO Json := do
   unless id.isOfKind `Lean.Parser.Command.declId && id[0].isIdent &&
       sig.isOfKind `Lean.Parser.Command.declSig && !sig.hasMissing &&
@@ -53,7 +72,7 @@ private def entry (file : String) (id sig body : Syntax) : IO Json := do
   unless stop ≤ start do throw (IO.userError s!"{file}: overlapping proof and proposition")
   return Json.mkObj [("name", toJson id[0].getId.toString),
     ("signature", toJson (← signature id sig)),
-    ("proof_start", toJson start.byteIdx),
+    ("proof_start", toJson start.byteIdx), ("edit", editBody body),
     ("proof_end", toJson finish.byteIdx)]
 
 private partial def collect (file : String) (cmd : Syntax) (rows : Array Json) : IO (Array Json) := do

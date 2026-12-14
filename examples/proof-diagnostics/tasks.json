@@ -1,0 +1,58 @@
+[
+  {
+    "id": "T01",
+    "source": "import Std\n\ntheorem widenNext (n : Nat) : ∃ x : Int, x = ↑(n.succ) := by\n  have step : ∃ x : Int, x = ↑(n.succ) := by\n    refine ⟨?_, ?_⟩\n    · exact n.succ\n    · rfl\n  exact step\n",
+    "expected": "example : ∃ x : Int, x = ↑(5 : Nat) := widenNext 4\n",
+    "reference": "import Std\n\ntheorem widenNext (n : Nat) : ∃ x : Int, x = ↑(n.succ) := by\n  have step : ∃ x : Int, x = ↑(n.succ) := by\n    refine ⟨?_, ?_⟩\n    · exact Int.ofNat n.succ\n    · rfl\n  exact step\n",
+    "kind": "TYPE_COERCION_MISMATCH"
+  },
+  {
+    "id": "T02",
+    "source": "import Std\n\ntheorem spent (used cap : Nat) (h : used < cap) : used + 4 ≤ cap + 4 := by\n  have fits : used ≤ cap := by\n    skip\n  exact Nat.add_le_add_right fits 4\n",
+    "expected": "example : (3 : Nat) + 4 ≤ 4 + 4 := spent 3 4 (by decide)\n",
+    "reference": "import Std\n\ntheorem spent (used cap : Nat) (h : used < cap) : used + 4 ≤ cap + 4 := by\n  have fits : used ≤ cap := by\n    exact Nat.le_of_lt h\n  exact Nat.add_le_add_right fits 4\n",
+    "kind": "MISSING_GUARD_HYP"
+  },
+  {
+    "id": "T03",
+    "source": "import Std\n\ntheorem narrowOffset (z : Int) (hz : 0 ≤ z) : ∃ n : Nat, (n : Int) = z := by\n  have restored : ∃ n : Nat, (n : Int) = z := by\n    refine ⟨?_, ?_⟩\n    · exact z\n    · exact Int.toNat_of_nonneg hz\n  exact restored\n",
+    "expected": "example : ∃ n : Nat, (n : Int) = 0 := narrowOffset 0 (by decide)\n",
+    "reference": "import Std\n\ntheorem narrowOffset (z : Int) (hz : 0 ≤ z) : ∃ n : Nat, (n : Int) = z := by\n  have restored : ∃ n : Nat, (n : Int) = z := by\n    refine ⟨?_, ?_⟩\n    · exact z.toNat\n    · exact Int.toNat_of_nonneg hz\n  exact restored\n",
+    "kind": "TYPE_COERCION_MISMATCH"
+  },
+  {
+    "id": "T04",
+    "source": "import Std\n\ntheorem canStart (n : Nat) (h : 0 < n) : (if n = 0 then 2 else 1) = 1 := by\n  have nonempty : n ≠ 0 := by\n    skip\n  simp [nonempty]\n",
+    "expected": "example : (if (1 : Nat) = 0 then 2 else 1) = 1 := canStart 1 (by decide)\n",
+    "reference": "import Std\n\ntheorem canStart (n : Nat) (h : 0 < n) : (if n = 0 then 2 else 1) = 1 := by\n  have nonempty : n ≠ 0 := by\n    exact Nat.ne_of_gt h\n  simp [nonempty]\n",
+    "kind": "MISSING_GUARD_HYP"
+  },
+  {
+    "id": "T05",
+    "source": "import Std\n\ntheorem capDiff (n cap : Nat) (h : n < cap) : n - cap = 0 := by\n  have fits : n ≤ cap := by\n    skip\n  exact Nat.sub_eq_zero_of_le fits\n",
+    "expected": "example : (0 : Nat) - 1 = 0 := capDiff 0 1 (by decide)\n",
+    "reference": "import Std\n\ntheorem capDiff (n cap : Nat) (h : n < cap) : n - cap = 0 := by\n  have fits : n ≤ cap := by\n    exact Nat.le_of_lt h\n  exact Nat.sub_eq_zero_of_le fits\n",
+    "kind": "MISSING_GUARD_HYP"
+  },
+  {
+    "id": "T06",
+    "source": "import Std\n\ntheorem fee (n m : Nat) : ∃ cost : Int, cost = (n : Int) + (m : Int) := by\n  have repr : ∃ cost : Int, cost = (n : Int) + (m : Int) := by\n    refine ⟨?_, ?_⟩\n    · exact Nat.add n m\n    · rfl\n  exact repr\n",
+    "expected": "example : ∃ cost : Int, cost = (2 : Int) + 3 := fee 2 3\n",
+    "reference": "import Std\n\ntheorem fee (n m : Nat) : ∃ cost : Int, cost = (n : Int) + (m : Int) := by\n  have repr : ∃ cost : Int, cost = (n : Int) + (m : Int) := by\n    refine ⟨?_, ?_⟩\n    · exact Int.ofNat (Nat.add n m)\n    · rfl\n  exact repr\n",
+    "kind": "TYPE_COERCION_MISMATCH"
+  },
+  {
+    "id": "T07",
+    "source": "import Std\n\ntheorem keepPositive (k : Nat) (positive : 0 < k) : decide (k = 0) = false := by\n  have notZero : k ≠ 0 := by\n    skip\n  simp [notZero]\n",
+    "expected": "example : decide ((2 : Nat) = 0) = false := keepPositive 2 (by decide)\n",
+    "reference": "import Std\n\ntheorem keepPositive (k : Nat) (positive : 0 < k) : decide (k = 0) = false := by\n  have notZero : k ≠ 0 := by\n    exact Nat.ne_of_gt positive\n  simp [notZero]\n",
+    "kind": "MISSING_GUARD_HYP"
+  },
+  {
+    "id": "T08",
+    "source": "import Std\n\ntheorem absDistance (n : Nat) : ∃ k : Nat, (k : Int) = Int.ofNat (n * 2) := by\n  have copied : ∃ k : Nat, (k : Int) = Int.ofNat (n * 2) := by\n    refine ⟨?_, ?_⟩\n    · exact Int.ofNat (n * 2)\n    · rfl\n  exact copied\n",
+    "expected": "example : ∃ k : Nat, (k : Int) = Int.ofNat (3 * 2) := absDistance 3\n",
+    "reference": "import Std\n\ntheorem absDistance (n : Nat) : ∃ k : Nat, (k : Int) = Int.ofNat (n * 2) := by\n  have copied : ∃ k : Nat, (k : Int) = Int.ofNat (n * 2) := by\n    refine ⟨?_, ?_⟩\n    · exact n * 2\n    · rfl\n  exact copied\n",
+    "kind": "TYPE_COERCION_MISMATCH"
+  }
+]
