@@ -1,0 +1,9 @@
+name = "quota"
+defaultTargets = ["quota"]
+
+[[lean_lib]]
+name = "Quota"
+
+[[lean_exe]]
+name = "quota"
+root = "Main"

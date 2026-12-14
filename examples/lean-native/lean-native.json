@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "target": "quota",
+  "module": "Main",
+  "rules": [
+    {
+      "rule": "Quota.fits",
+      "caller": "Quota.dispatch",
+      "theorems": ["Quota.fits_iff", "Quota.boundary"]
+    }
+  ],
+  "probes": [
+    {"id": "below", "args": ["7", "2", "10"], "stdout": "allow\n"},
+    {"id": "exact", "args": ["7", "3", "10"], "stdout": "allow\n"},
+    {"id": "above", "args": ["7", "4", "10"], "stdout": "deny\n"},
+    {"id": "invalid", "args": ["7", "-1", "10"], "stdout": "", "stderr": "usage: quota USED REQUEST LIMIT\n", "exit": 2}
+  ]
+}
