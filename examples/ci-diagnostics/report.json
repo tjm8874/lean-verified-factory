@@ -1,0 +1,53 @@
+{
+  "diagnoses": [
+    {
+      "confidence": 95,
+      "key": "ce4b7d064208d1c866d5cb3347343b0936814d86320e97de7d97f4151b92298e",
+      "kind": "generation",
+      "proposal": "Regenerate the named artifact from the pinned Lean source, inspect the diff and repeat byte comparison.",
+      "repo": "tjm8874/LeanSonic",
+      "run": "49480109157",
+      "sha": "8c3639dcd4f1d8bf9768d8950eb7bd87726c4843",
+      "subject": "crates/leansonic-core/src/generated_spec.rs"
+    },
+    {
+      "confidence": 95,
+      "key": "cfabe7e11db7790b2d8931dca256cb6440319fffd2a2dff8a74a2b9c38d5065c",
+      "kind": "deterministic",
+      "proposal": "Compare catalog and HTTP boundary coverage. Add the missing behavioral assertion and rerun Gate 2C.",
+      "repo": "tjm8874/LeanRein",
+      "run": "49349491426",
+      "sha": "e9555cb545b0a0894fb5c422903045a401d11510",
+      "subject": "LeanRein.StatementAbort.rejected_restores_statement"
+    },
+    {
+      "confidence": 95,
+      "key": "901aea7ce44deee939d354b2e33e89e193437d53d03f45815c410e1b01d573d0",
+      "kind": "test",
+      "proposal": "Reproduce the named test at the same commit, fix the documented contract and rerun the test and full gates.",
+      "repo": "tjm8874/LeanSonic",
+      "run": "49480066668",
+      "sha": "8c3639dcd4f1d8bf9768d8950eb7bd87726c4843",
+      "subject": "all_config_schema_params_and_leansonic_env_vars_are_documented"
+    },
+    {
+      "confidence": 0,
+      "key": "7c370ddd1b95eac60cd20edac2fe3c1f01fb593244094984dfecfbfea5c3717a",
+      "kind": "unknown",
+      "proposal": null,
+      "repo": "tjm8874/lean-verified-factory",
+      "run": "48350530375",
+      "sha": "d9f20b7bc198963dccfa65b70492d1ab8ea55dac",
+      "subject": ""
+    }
+  ],
+  "followup": {
+    "counts": {
+      "confirmed": 0,
+      "pending": 0,
+      "recurred": 0
+    },
+    "states": {},
+    "window": 3
+  }
+}

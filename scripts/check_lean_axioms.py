@@ -118,7 +118,12 @@ def audit_lean_dir(
         file_count += 1
         rel_posix = fp.relative_to(root).as_posix()
         text = fp.read_text(encoding="utf-8", errors="replace")
-        for lineno, line in strip_lean_comments(text):
+        clean = strip_lean_comments(text)
+        code = "\n".join(line for _, line in clean)
+        for m in re.finditer(r"\bset_option\s+(?:«?debug»?\.)?«?(?:skipKernelTC|skipKernelTypeCheck)\b", code):
+            findings.append({"file": rel_posix, "line": clean[code.count("\n", 0, m.start())][0],
+                             "rule": "kernel_bypass", "detail": m.group()})
+        for lineno, line in clean:
             if SORRY_RE.search(line):
                 findings.append({"file": rel_posix, "line": lineno, "rule": "sorry_or_admit", "detail": line.strip()[:120]})
             m = AXIOM_RE.match(line)

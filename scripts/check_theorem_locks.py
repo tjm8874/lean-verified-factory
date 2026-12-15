@@ -80,6 +80,46 @@ def extract_theorem_signatures(root: Path) -> dict[str, dict]:
     return out
 
 
+def definition_closures(root: Path, found: dict) -> dict[str, str]:
+    """Opt-in for trusted Lake projects with source roots at spec_dir."""
+    from check_lean_axioms import audit_lean_dir, lean_module_names
+
+    if audit_lean_dir(root, set())["status"] != "PASS":
+        raise ValueError("closure source audit failed")
+    mods = lean_module_names(root, [])
+    if any(not re.fullmatch(r"[\w.']+", m) for m in mods):
+        raise ValueError("unsupported module path in closure")
+    targets = []
+    for name, info in found.items():
+        module = ".".join(Path(info["file"]).with_suffix("").parts)
+        if module not in mods or not re.fullmatch(r"[\w.']+", name):
+            raise ValueError("unsupported closure target")
+        targets.append(f'("{name}", `{mods[module]})')
+    code = "\n".join("import " + m for m in mods.values()) + "\n"
+    code += Path(__file__).with_name("definition_closure.lean").read_text()
+    names = ", ".join("`" + m for m in mods.values())
+    code += f"\n#eval lockGraph #[{names}] #[{', '.join(targets)}]\n"
+    # Refresh even if a previous build succeeded before the source changed.
+    for cmd, stdin in [(["lake", "build", *mods], None), (["lake", "env", "lean", "--stdin"], code)]:
+        try:
+            proc = subprocess.run(cmd, cwd=root, input=stdin, capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("closure tooling unavailable") from exc
+        if proc.returncode:
+            raise ValueError("closure elaboration failed: " + (proc.stdout + proc.stderr)[-700:])
+    rows = {key: {} for key in found}
+    for line in proc.stdout.splitlines():
+        if line.startswith("LOCK_ROW "):
+            key, decl, typ, body = json.loads(line[9:])
+            if key not in rows or decl in rows[key]:
+                raise ValueError("invalid closure output")
+            rows[key][decl] = [typ, body]
+    if not all(rows.values()):
+        raise ValueError("incomplete closure output")
+    return {key: statement_sha256(json.dumps(row, sort_keys=True, separators=(",", ":")))
+            for key, row in rows.items()}
+
+
 def _unique_fields(pairs):
     obj = {}
     for key, value in pairs:
@@ -112,6 +152,11 @@ def _entries(data: dict) -> list[dict]:
         raise ValueError("Expected theorem_locks.v1 locks array")
     _names([e.get("theorem") for e in entries])
     for entry in entries:
+        if "closure_sha256" in entry and (
+            not isinstance(entry["closure_sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", entry["closure_sha256"])
+        ):
+            raise ValueError("Invalid closure hash")
         digest = entry.get("statement_sha256")
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid statement hash for {entry['theorem']}")
@@ -147,6 +192,9 @@ def verify_locks(root: Path, locks_data: dict) -> dict:
     try:
         entries = _entries(locks_data)
         found = extract_theorem_signatures(root)
+        selected = {e["theorem"]: found[e["theorem"]] for e in entries
+                    if "closure_sha256" in e and e["theorem"] in found}
+        closures = definition_closures(root, selected) if selected else {}
     except (OSError, ValueError) as exc:
         return invalid_locks(exc)
     violations: list[dict] = []
@@ -167,6 +215,9 @@ def verify_locks(root: Path, locks_data: dict) -> dict:
                 "actual_sha256": found[name]["sha256"],
                 "actual_signature": found[name]["signature"],
             })
+        elif name in closures and closures[name] != entry["closure_sha256"]:
+            violations.append({"theorem": name, "rule": "closure_drift",
+                               "expected_sha256": entry["closure_sha256"], "actual_sha256": closures[name]})
     return {
         "status": "PASS" if not violations else "FAIL",
         "locks_checked": checked,
@@ -180,6 +231,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify or generate theorem proposition locks (theorem_locks.json).")
     parser.add_argument("spec_dir", help="Root directory containing .lean files")
     parser.add_argument("--locks", required=True, help="Path to theorem_locks.json")
+    parser.add_argument("--closure", action="store_true", help="Require trusted Lake definition closures")
     parser.add_argument("--generate", action="store_true", help="Generate/overwrite locks file from current spec_dir")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -189,6 +241,7 @@ def main() -> int:
     if args.generate:
         try:
             found = extract_theorem_signatures(root)
+            closures = definition_closures(root, found) if args.closure else {}
             if not found:
                 raise ValueError("No lockable theorems found")
         except (OSError, ValueError) as exc:
@@ -202,6 +255,7 @@ def main() -> int:
                     "file": info["file"],
                     "signature": info["signature"],
                     "statement_sha256": info["sha256"],
+                    **({"closure_sha256": closures[name]} if args.closure else {}),
                 }
                 for name, info in sorted(found.items())
             ],
@@ -211,7 +265,10 @@ def main() -> int:
         return 0
 
     try:
-        res = verify_locks(root, read_locks(locks_path))
+        data = read_locks(locks_path)
+        if args.closure and any("closure_sha256" not in e for e in _entries(data)):
+            raise ValueError("Missing required closure")
+        res = verify_locks(root, data)
     except (OSError, ValueError) as exc:
         res = invalid_locks(exc)
     if args.json:

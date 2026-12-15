@@ -455,3 +455,54 @@ class RepairStudy(unittest.TestCase):
         self.assertEqual(
             (group["succeeded"], group["cutoff"], group["turns"]), (7, 1, 10)
         )
+
+
+@unittest.skipUnless(have_lean(), "requires Lean 4.36")
+class CollectAttempts(unittest.TestCase):
+    def test_regrade_both_outcomes_and_stop_on_infrastructure_failure(self):
+        import importlib.util
+        import os
+
+        spec = importlib.util.spec_from_file_location("trial", EXAMPLE / "trial.py")
+        trial = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(trial)
+        plan = read_json(EXAMPLE / "plan.json")
+        plan["tasks"] = plan["tasks"][:1]
+        exercise = read_json(EXAMPLE / "tasks.json")[0]
+        task = plan["tasks"][0]
+        pin = digest(encoded(plan))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ELAN_TOOLCHAIN=trial.TOOLCHAIN):
+            root = Path(tmp)
+            (root / "plan.json").write_bytes(encoded(plan))
+
+            def submit(actor, index, candidate, passed):
+                path = root / actor / task["id"]
+                path.mkdir(parents=True, exist_ok=True)
+                event = dict(actor=actor, task=task["id"], model=plan["model"], turn=index,
+                             arm="control" if actor == task["control_actor"] else "diagnosed",
+                             type="REPAIR_ATTEMPT", passed=passed, plan_sha256=pin,
+                             candidate_sha256=digest(candidate.encode()), full_regeneration=False)
+                (path / f"turn-{index}.json").write_bytes(encoded(event))
+                (path / f"candidate-{index}.lean").write_text(candidate)
+
+            for candidate, passed in [(exercise["reference"], False), (exercise["source"], True)]:
+                submit("A", 1, candidate, passed)
+                submit("A", 2, exercise["reference"], True)
+                with self.assertRaisesRegex(ValueError, "outcome not reproduced"):
+                    trial.collect(root, pin, root / "bad")
+                self.assertFalse((root / "bad").exists())
+            submit("A", 1, exercise["source"], False)
+            for i in range(1, 4):
+                submit("B", i, exercise["source"], False)
+            trial.collect(root, pin, root / "good")
+            rows = [json.loads(s) for s in (root / "good").read_text().splitlines()]
+            self.assertEqual([r["passed"] for r in rows if "passed" in r],
+                             [False, True, False, False, False])
+            self.assertEqual(rows[-1]["type"], "REPAIR_CUTOFF")
+            with patch.object(trial, "local_check"), patch.object(
+                    subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "")):
+                with self.assertRaisesRegex(ValueError, "tool failure"):
+                    trial.collect(root, pin, root / "error")
+            with patch.object(subprocess, "run", side_effect=FileNotFoundError):
+                with self.assertRaisesRegex(ValueError, "parser unavailable"):
+                    trial.collect(root, pin, root / "error")
