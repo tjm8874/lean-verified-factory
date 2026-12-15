@@ -36,10 +36,8 @@ def build(root, text, expected=""):
     write_new(
         root / "Trial.lean", (text + "\n" + expected if expected else text).encode()
     )
-    require(
-        audit_lean_dir(root, set())["status"] == "PASS",
-        "forbidden placeholder or axiom",
-    )
+    if audit_lean_dir(root, set())["status"] != "PASS":
+        return False, "forbidden placeholder or axiom"
     result = subprocess.run(
         ["lake", "build"],
         cwd=root,
@@ -56,9 +54,11 @@ def build(root, text, expected=""):
     if result.returncode:
         require(log, "tool failure without source diagnostics")
         return False, log
-    require(
-        run_env_axiom_audit(root, ["Trial"])["status"] == "PASS", "axiom audit failed"
-    )
+    audit = run_env_axiom_audit(root, ["Trial"])
+    if audit["status"] != "PASS":
+        require(audit["findings"] and all(f["rule"] == "env_unapproved_axiom"
+                                          for f in audit["findings"]), "axiom audit unavailable")
+        return False, "axiom audit failed"
     return True, ""
 
 
@@ -86,7 +86,14 @@ def local_check(before, after, span, statement):
 
 
 def grade(exercise, task, candidate):
-    local_check(exercise["source"], candidate, task["span"], task["statement_sha256"])
+    for field in ("source", "expected", "reference"):
+        require(digest(exercise[field].encode()) == task[field + "_sha256"], "exercise drift")
+    try:
+        local_check(exercise["source"], candidate, task["span"], task["statement_sha256"])
+    except ValueError as exc:
+        if str(exc) not in ("outside edit range", "changed declaration", "changed have boundary"):
+            raise
+        return False, str(exc)
     with tempfile.TemporaryDirectory() as temp:
         return build(Path(temp), candidate, exercise["expected"])
 
@@ -158,6 +165,8 @@ def prepare(folder):
 
 def submit(folder, pin, actor, key):
     plan = pinned_json(folder / "plan.json", pin)
+    require(plan["axioms"] == sorted(STANDARD_AXIOMS) and plan["toolchain"] == TOOLCHAIN
+            and os.environ.get("ELAN_TOOLCHAIN") == TOOLCHAIN, "audit drift")
     tasks = {t["id"]: t for t in plan["tasks"]}
     exercise = {
         e["id"]: e for e in pinned_json(HERE / "tasks.json", plan["tasks_sha256"])
@@ -199,10 +208,7 @@ def submit(folder, pin, actor, key):
         old = submission["old"]
         require(old and exercise["source"].count(old) == 1, "ambiguous edit")
         candidate = exercise["source"].replace(old, submission["new"], 1)
-    try:
-        passed, feedback = grade(exercise, task, candidate)
-    except ValueError as exc:
-        passed, feedback = False, str(exc)
+    passed, feedback = grade(exercise, task, candidate)
     result = dict(
         event,
         type="REPAIR_ATTEMPT",
@@ -223,6 +229,8 @@ def submit(folder, pin, actor, key):
 
 def collect(folder, pin, output):
     plan = pinned_json(folder / "plan.json", pin)
+    require(plan["axioms"] == sorted(STANDARD_AXIOMS) and plan["toolchain"] == TOOLCHAIN
+            and os.environ.get("ELAN_TOOLCHAIN") == TOOLCHAIN, "audit drift")
     exercises = {
         e["id"]: e for e in pinned_json(HERE / "tasks.json", plan["tasks_sha256"])
     }
@@ -242,22 +250,27 @@ def collect(folder, pin, output):
             events.append(
                 dict(base, type="REPAIR_START", source_sha256=task["source_sha256"])
             )
-            attempts = [read_json(f) for f in sorted(path.glob("turn-*.json"))]
+            files = sorted(path.glob("turn-*.json"))
+            require([f.name for f in files] == [f"turn-{i+1}.json" for i in range(len(files))],
+                    "missing turn")
+            attempts = [read_json(f) for f in files]
             require(
                 attempts
                 and (attempts[-1]["passed"] or len(attempts) == plan["max_attempts"]),
                 "incomplete trial",
             )
-            for event in attempts:
+            require(len(attempts) <= plan["max_attempts"], "too many attempts")
+            for index, event in enumerate(attempts, 1):
+                require(type(event["turn"]) is int and event["turn"] == index
+                        and all(event[k] == v for k, v in base.items())
+                        and event["type"] == "REPAIR_ATTEMPT", "attempt order or identity")
                 candidate = (path / f"candidate-{event['turn']}.lean").read_bytes()
                 require(
                     digest(candidate) == event["candidate_sha256"], "candidate changed"
                 )
-                if event["passed"]:
-                    require(
-                        grade(exercises[key], task, candidate.decode())[0],
-                        "success not reproduced",
-                    )
+                passed, _ = grade(exercises[key], task, candidate.decode())
+                require(passed is event["passed"], "recorded outcome not reproduced")
+                require(not passed or index == len(attempts), "attempt after success")
                 events.append(event)
             events.append(
                 dict(

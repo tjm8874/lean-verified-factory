@@ -73,3 +73,17 @@ python3 scripts/replay_requirements.py --input "$sample" --state "$work/local.sq
 - `reconsider` は見直す判断の全件、`newly_affected` は今回新たに対象になった判断です。保存後、報告を出す前に停止した場合は別の出力先で再実行し、`reconsider` を確認してください。
 - 共有用の `public/report.json` と `public/report.md`、通常の端末出力は件数と固定文だけです。公開可否は件数自体の機密性も考慮して判断してください。入力、SQLite、管理用の報告は非公開で保管します。状態ファイルには資料本文を保存しませんが、提案や判断の文面は残ります。
 - データベースは試作用の状態保存に限ります。チェックサムで偶発的な破損を検出できます。署名済みの監査記録は[要求台帳](../../docs/REQUIREMENT_TRACE.md)で別に扱います。
+
+## 署名と再生成の限定試行 (#42)
+
+```sh
+ELAN_TOOLCHAIN=leanprover/lean4:v4.36.0 python3 examples/continuous-requirements/review_fixture.py --out "$(mktemp -d)/review"
+```
+
+固定行だけの判断を取り上げる。時刻だけのページ送りと分割ごとの確定は反例により棄却し、
+本番の字句解析器との対応、並行更新の扱いは保留する。起草と検証の別々の使い捨て鍵で
+判断と資料、Leanファイルのハッシュを結び、変更後の署名を拒否する。
+Cursor.lean の固定範囲を9行の判定表へ再生成し、SQLiteと独立した順序比較で全行を照合する。
+初版の判定表とMermaid付き設計メモは試験用。資料の訂正後は再審議とし、本体への適用は0件。
+同じプロセスが作る架空の2者で、独立した人間の承認は0件。実際の委任、変更イベントと
+毎時照合の長期運用、誤採用や見落としの評価は未実施。親Issueを継続する。

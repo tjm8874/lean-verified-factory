@@ -1,0 +1,55 @@
+[
+  {
+    "branches": 270,
+    "commit": "0d91fd0a5c80c145b18d9d4a8411fbf911db35c6",
+    "covered": 279,
+    "loc_reference_pct": 85.69,
+    "loc_total": 3822,
+    "loops": 9,
+    "pct": 43.06,
+    "repo": "LeanRein",
+    "sha256": {
+      "ci/lean_coverage_baseline.json": "ef8de6e8fbd8aee1d48e10229823eb36e124ba101b15b3fa0a257b9dc62b8e38",
+      "internal/policy/machines_gen.go": "21aeec4bd5c4150d24e5e55571ff0ddc4291789fa39809600f3eaa1c86d5a6ae"
+    },
+    "total": 648,
+    "unit": "critical branch or loop"
+  },
+  {
+    "branches": 30,
+    "commit": "807f984c4fbb4b040f1f92c5dc48fce35fa28c31",
+    "covered": 32,
+    "loc_reference_pct": 23.89,
+    "loc_total": 1637,
+    "loops": 2,
+    "pct": 14.75,
+    "repo": "LeanSonic",
+    "sha256": {
+      "ci/lean_coverage_baseline.json": "b0820c6868be1cfe72094cd2e593b6ceefea339a3cfd0e73f15f8ad243d2d77f",
+      "crates/leansonic-core/src/generated_config_schema.rs": "8ac6b9ffb46f9dba5e7ebc12b77a2ddb5b20a7b0a29045d3d5c8aa5938b2a506"
+    },
+    "total": 217,
+    "unit": "critical branch or loop"
+  },
+  {
+    "commit": "eb8b9a5c647d64561747160e05768898cb108017",
+    "covered": 0,
+    "ids": [
+      "fail_closed_gate1_missing_spec",
+      "lean_coverage_rejects_fake_theorems",
+      "spec_faithfulness_junk_value_guard"
+    ],
+    "loc_reference_pct": 0,
+    "loc_total": 3016,
+    "pct": 0.0,
+    "repo": "Factory",
+    "sha256": {
+      "scripts/check_all_gates.sh": "bfe49952650d2072a1e36b5a1659d8e5442cd863efeafb47ab0500fd262d11c9",
+      "scripts/check_lean_spec_faithfulness.py": "e87bab6067c6b36ce81e64ae92be6047490de6141d2b725bf848d7a1d80020df",
+      "scripts/measure_lean_coverage.py": "66763f514085e3c1c613e5e26e64f5fe54ab3e1e900c3aa5cf778bd06e02cdc5",
+      "templates/guards.toml": "3b987a24eb90aa701711fbd657c0f9b4c1582d79dd35588200bcadc45af800fe"
+    },
+    "total": 3,
+    "unit": "registered guard"
+  }
+]
