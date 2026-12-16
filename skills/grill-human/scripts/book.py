@@ -90,6 +90,99 @@ def cases(spec, record):
     return format_table([*headers, "結果"], rows)
 
 
+PATH_TITLE = "### 条件と結果"
+PATH_NOTE = "条件がすべて当てはまる行を見てください。その行にない入力の値は問いません。"
+
+
+def path_table(rows, spec):
+    labels = {a["name"]: a["label"] for a in spec["inputs"]}
+    opposite = {"lt": "ge", "le": "gt", "ge": "lt", "gt": "le"}
+
+    def walk(node, conditions):
+        if isinstance(node, str):
+            yield ["、".join(conditions), spec["outcomes"][node]]
+            return
+        atom, yes, no = rows[node - 1]
+        op = atom[0]
+        if op == "var":
+            label = labels[atom[1]]
+            positive, negative = label + "＝はい", label + "＝いいえ"
+        else:
+            positive = phrase(atom, spec)
+            if op == "eq":
+                negative = positive.removesuffix("と等しい") + "と等しくない"
+            else:
+                negative = phrase((opposite[op], *atom[1:]), spec)
+        yield from walk(yes, [*conditions, positive])
+        yield from walk(no, [*conditions, negative])
+
+    return format_table(["条件", "結果"], walk(1, []))
+
+
+def read_branch(text, atom, spec):
+    if atom[0] == "var":
+        label = next(a["label"] for a in spec["inputs"] if a["name"] == atom[1])
+        name, _, answer = text.partition("＝")
+        require(
+            name == label and answer in ("はい", "いいえ"), "早見表の真偽値が異なります"
+        )
+        return answer == "はい"
+
+    negated = text.endswith("と等しくない")
+    if negated:
+        text = text.removesuffix("と等しくない") + "と等しい"
+    cond = read_condition(text, spec)
+    require(cond[1:] == atom[1:], "早見表の比較対象が異なります")
+    if cond[0] == atom[0]:
+        return not negated
+    require(
+        not negated
+        and (atom[0], cond[0])
+        in {("lt", "ge"), ("le", "gt"), ("gt", "le"), ("ge", "lt")},
+        "早見表の比較条件が異なります",
+    )
+    return False
+
+
+def check_paths(head, rows, spec):
+    """Replay printed rows. In a tree each terminal edge identifies one path."""
+    _, sep, block = head.partition(PATH_TITLE + "\n\n" + PATH_NOTE + "\n\n")
+    table, fence, _ = block.partition("\n\n```mermaid\n")
+    lines = table.splitlines()
+    require(
+        sep
+        and fence
+        and head.count(PATH_TITLE) == 1
+        and lines[:2] == ["| 条件 | 結果 |", "| --- | --- |"],
+        "早見表の見出しが異なります",
+    )
+    missing = {
+        (i, branch)
+        for i, (_, yes, no) in enumerate(rows, 1)
+        for branch, target in [(True, yes), (False, no)]
+        if isinstance(target, str)
+    }
+    depth = 0
+    for line in lines[2:]:
+        match = re.fullmatch(r"\| ([^|]+) \| ([^|]+) \|", line)
+        require(match, "早見表の行を読み取れません")
+        node = 1
+        conditions = match[1].split("、")
+        for text in conditions:
+            require(isinstance(node, int), "早見表に余分な条件があります")
+            atom, yes, no = rows[node - 1]
+            branch = read_branch(text, atom, spec)
+            edge = (node, branch)
+            node = yes if branch else no
+        require(isinstance(node, str), "早見表の条件が足りません")
+        require(spec["outcomes"][node] == match[2], "早見表の結果が異なります")
+        require(edge in missing, "早見表の経路が重複しています")
+        missing.remove(edge)
+        depth = max(depth, len(conditions))
+    require(not missing, "早見表にない経路があります")
+    return {"decisions": len(rows), "paths": len(lines) - 2, "max_depth": depth}
+
+
 def read_diagram(head, spec):
     """Recover decisions from emitted nodes and labelled edges without calling the renderer."""
     blocks = re.findall(r"```mermaid\nflowchart TD\n(.*?)\n```", head, re.DOTALL)
@@ -135,6 +228,7 @@ def check_text(doc, lex, trace):
     parts = doc.split('<a id="rule-')
     require(len(parts) == 1 + len(lex["rules"]), "章の数が合いません")
     require(mermaid(overview(lex)) in parts[0], "全体図に差異があります")
+    coverage = {}
     for spec, part in zip(lex["rules"], parts[1:], strict=True):
         record = trace["records"][spec["name"]]
         require(part.startswith(spec["id"] + '"></a>'), "章の識別子が異なります")
@@ -143,11 +237,13 @@ def check_text(doc, lex, trace):
         require(sep and end, "判定文が見つかりません")
         rows = parse(body.split("\n\n"), spec)
         require(rows == record["decisions"], "文書と Lean の判定が異なります")
+        coverage[spec["name"]] = check_paths(head, rows, spec)
         require(read_diagram(head, spec) == rows, "図と判定文が異なります")
         require(
             after.startswith(cases(spec, record) + "\n\n"),
             "入力例と実行結果が異なります",
         )
+    return coverage
 
 
 def render(lex, trace):
@@ -186,6 +282,9 @@ def render(lex, trace):
             f'<a id="rule-{rid}"></a>',
             f"## {rid}　{spec['question']}",
             *terms,
+            PATH_TITLE,
+            PATH_NOTE,
+            path_table(r["decisions"], spec),
             mermaid(diagram(r["decisions"], spec)),
             "### 判定の規則",
             *r["sentences"],
@@ -241,7 +340,7 @@ def render(lex, trace):
             ),
             "次の実行モデルは対象外です。ループ全体や他の実装との一致は判定ごとの証明からは分かりません。",
             "、".join("`" + n + "`" for n, r in records.items() if not r["included"]),
-            "表の結果は Lean で計算した値です。",
+            "動作例の結果は Lean で計算した値です。",
         ]
     else:
         lines += ["動作例は用語辞書に記録した期待値と Lean の実行結果を照合しました。"]
@@ -250,10 +349,12 @@ def render(lex, trace):
             f"判定文を読み戻して作った式と元の Lean 関数は、すべての入力で結果が一致することを Lean で証明しました。"
             f"さらに、具体的な入力{total:,}件で文書の判定と Lean の実行結果を比較しました。"
         ),
-        "用語の意味や入力値の決め方が現場の意図に合うかは、人が確認してください。実際の処理が判定どおりに動くかは別途検証が必要です。",
+        "早見表を読み戻し、各判定文を先頭から結果までたどる全経路が、表に1行ずつあることを確認しました。",
+        "必要な規則がすべてそろい、用語の意味や入力値の決め方が現場の意図に合うかは、人が確認してください。実際の処理が判定どおりに動くかは別途検証が必要です。",
         f"対象は `{trace['namespace']}` 直下の宣言です。生成元の識別値は `{trace['source_sha256']}` です。",
     ]
     doc = "\n\n".join(lines) + "\n"
-    check_text(doc, lex, trace)
+    for name, coverage in check_text(doc, lex, trace).items():
+        records[name]["path_coverage"] = coverage
     trace["markdown_sha256"] = digest(doc.encode())
     return doc

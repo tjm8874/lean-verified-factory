@@ -277,11 +277,23 @@ th {
   font-weight: 560;
   background: #f1f6f6;
 }
-.chapter tbody tr {
+.conditions table {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.conditions th:last-child {
+  width: 33%;
+}
+.conditions td:last-child {
+  font-weight: 600;
+  color: #095744;
+}
+.examples tbody tr {
   cursor: pointer;
 }
-.chapter tr:hover td,
-.chapter tr.marked td {
+.examples tr:hover td,
+.examples tr.marked td {
   background: #e3f4ee;
   color: #044e49;
 }
@@ -482,7 +494,7 @@ pre {
     font-size: 13px;
     padding: 9px 7px;
   }
-  .chapter:has([data-node='Q3']) table {
+  .chapter:has([data-node='Q3']) .examples table {
     min-width: 438px;
   }
   figure {
