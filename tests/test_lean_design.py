@@ -310,6 +310,73 @@ class PrintedGuideTests(unittest.TestCase):
             with self.subTest(left=left), self.assertRaises(ValueError):
                 book.check_text(changed, self.lex, self.trace)
 
+    def test_each_terminal_edge_has_one_row_even_when_outcomes_repeat(self):
+        coverage = book.check_text(self.doc, self.lex, self.trace)
+        self.assertEqual(
+            coverage["canRetry"], {"decisions": 2, "paths": 3, "max_depth": 2}
+        )
+        self.assertEqual(
+            self.trace["records"]["canRetry"]["path_coverage"], coverage["canRetry"]
+        )
+        stop = "| 一時的な失敗＝いいえ | 再試行しない |"
+        limit = "| 一時的な失敗＝はい、再試行回数が3回以上 | 再試行しない |"
+        for before, after in [
+            (stop + "\n", ""),
+            (stop, stop + "\n" + stop),
+            (stop, limit),  # same result and row count, different terminal edge
+            (limit, "| 一時的な失敗＝はい | 再試行しない |"),
+            (limit, "| 再試行回数が3回以上 | 再試行しない |"),
+            (stop, stop.replace("いいえ", "いいえ、再試行回数が3回以上")),
+            (stop, stop.replace("いいえ", "はい")),
+            (limit, limit.replace("3回以上", "3回を超える")),
+            (limit, limit.replace("3回", "3秒")),
+            (limit, limit.replace("3回", "4回")),
+            (limit, limit.replace("再試行しない", "再試行する")),
+        ]:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.doc.count(before), 1)
+                with self.assertRaises(ValueError):
+                    book.check_text(
+                        self.doc.replace(before, after), self.lex, self.trace
+                    )
+
+    def test_bad_path_renderer_is_rejected_before_publication(self):
+        render_table = book.path_table
+
+        def wrong_boundary(rows, spec):
+            return render_table(rows, spec).replace("3回未満", "3回以下")
+
+        with (
+            patch.object(book, "path_table", side_effect=wrong_boundary),
+            self.assertRaisesRegex(ValueError, "早見表の比較条件"),
+        ):
+            book.render(self.lex, self.trace)
+
+    def test_complementary_comparisons_and_numeric_codes(self):
+        negatives = ["以上", "を超える", "未満", "以下", "と等しくない"]
+        for (word, answers), negative in zip(RELATIONS, negatives, strict=True):
+            spec = numeric("R02", word, answers)
+            spec["inputs"].append(
+                {"name": "bound", "type": "Nat", "label": "上限", "unit": "個"}
+            )
+            for rhs in ("2個", "上限"):
+                with self.subTest(word=word, rhs=rhs):
+                    rows = cnl.parse([spec["sentences"][0].replace("2個", rhs)], spec)
+                    table = book.path_table(rows, spec)
+                    self.assertIn(f"| 数量が{rhs}{word} | 出荷する |", table)
+                    self.assertIn(f"| 数量が{rhs}{negative} | 保留する |", table)
+                    head = "\n\n".join(
+                        [
+                            book.PATH_TITLE,
+                            book.PATH_NOTE,
+                            table,
+                            book.mermaid(book.diagram(rows, spec)),
+                        ]
+                    )
+                    self.assertEqual(book.check_paths(head, rows, spec)["paths"], 2)
+                    with self.assertRaises(ValueError):
+                        book.check_paths(head.replace(rhs, "9個"), rows, spec)
+
     def test_miswired_renderer_does_not_agree_with_itself(self):
         draw = book.diagram
 

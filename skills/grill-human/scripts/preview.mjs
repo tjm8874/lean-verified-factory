@@ -102,6 +102,7 @@ try {
     return result
   }, blocks)
   const data = []
+  const expectedTables = {}
   const contents = md.slice(md.indexOf('## 全体図')).split(/<a id="[^"]+"><\/a>\n\n/)
   const keys = ['全体図', ...words.rules.map((r) => 'rule-' + r.id), 'scope']
   const names = [
@@ -177,6 +178,12 @@ try {
         if (node !== result) throw Error('preview and Lean disagree')
         return { nodes: visited, outcome: rule.outcomes[result] }
       })
+      const table = raw.split('\n\n').find((s) => s.startsWith('| 条件 | 結果 |\n'))
+      const cells = table?.split('\n').slice(2).map((line) => line.slice(2, -2).split(' | '))
+      if (!cells || cells.length !== r.path_coverage?.paths) throw Error('regenerate guide ' + id)
+      expectedTables[id] = cells
+      // Only the conditions column uses this delimiter. Keep one clause per line.
+      part = part.replace(/<table>[\s\S]*?<\/table>/, (html) => html.replaceAll('、', '<br>'))
       data.push({ id, paths })
       const source = src
         .split('\n')
@@ -220,6 +227,11 @@ try {
     part = part
       .replaceAll('<table>', '<div class="wide"><table>')
       .replaceAll('</table>', '</table></div>')
+    if (rule) {
+      part = part
+        .replace('<div class="wide"><table>', '<div class="conditions"><table>')
+        .replace('<div class="wide"><table>', '<div class="wide examples"><table>')
+    }
     chapters.push(
       '<section id="' +
         id +
@@ -279,7 +291,7 @@ try {
   await reader.setContent(html)
   for (const width of [1280, 390]) {
     await reader.setViewportSize({ width, height: 860 })
-    await reader.evaluate((groups) => {
+    await reader.evaluate(({ groups, tables }) => {
       if (document.documentElement.scrollWidth > innerWidth + 1) throw Error('page overflow')
       for (const a of document.querySelectorAll('a[href^="#"]')) {
         const fragment = decodeURIComponent(a.getAttribute('href').slice(1))
@@ -287,7 +299,16 @@ try {
       }
       for (const group of groups) {
         const section = document.getElementById(group.id)
-        const rows = section.querySelectorAll('tbody tr')
+        const table = section.querySelector('.conditions')
+        const values = [...table.querySelectorAll('tbody tr')].map((row) =>
+          [...row.cells].map((cell) => cell.innerText.replaceAll('\n', '、')),
+        )
+        if (
+          JSON.stringify(values) !== JSON.stringify(tables[group.id]) ||
+          table.scrollWidth > table.clientWidth + 1 ||
+          table.querySelector('[tabindex]')
+        ) throw Error('incorrect or overflowing conditions in ' + group.id)
+        const rows = section.querySelectorAll('.examples tbody tr')
         if (rows.length !== group.paths.length) throw Error('missing example in ' + group.id)
         for (const [i, path] of group.paths.entries()) {
           const row = rows[i]
@@ -308,7 +329,7 @@ try {
           if (section.querySelector('.marked,.highlight,.route')) throw Error('selection did not reset')
         }
       }
-    }, data)
+    }, { groups: data, tables: expectedTables })
   }
   if (errors.length) throw Error(errors.join('\n'))
   await writeFile(join(book, 'guide.html'), html, { flag: 'wx' })

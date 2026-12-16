@@ -1,7 +1,7 @@
 for (const group of paths) {
   const section = document.getElementById(group.id)
   const fig = section.querySelector('figure')
-  const rows = [...section.querySelectorAll('tbody tr')]
+  const rows = [...section.querySelectorAll('.examples tbody tr')]
   rows.forEach((row, i) => {
     const trace = group.paths[i]
     row.setAttribute('tabindex', '0')

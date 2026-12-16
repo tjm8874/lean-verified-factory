@@ -1,7 +1,7 @@
 {
   "format": 1,
   "glossary_sha256": "43296097d9bedd09d1e2d4655611939910155327096fc20d534e8ed9fd4cb015",
-  "markdown_sha256": "03f741193bf42abf415fcb9b184198228d0166261d4cd3822376a52a1dfe199d",
+  "markdown_sha256": "7bf6762451de8a1363358c7c277b0908d4eb61a90c50fdb2c8481b6dc7909469",
   "namespace": "FactoryRules",
   "proof_axioms": {
     "equiv_R01": []
@@ -125,6 +125,11 @@
       "kind": "def",
       "name": "FactoryRules.canRetry",
       "observations_sha256": "8b41443645511bb10916c3a936265eca6c758623475b731e37866b29b02d53ff",
+      "path_coverage": {
+        "decisions": 2,
+        "max_depth": 2,
+        "paths": 3
+      },
       "sentences": [
         "判定1　呼び出し側が一時的な失敗と判定した場合は、判定2に進む。そうでなければ、再試行しない。",
         "判定2　再試行回数が3回未満なら、再試行する。そうでなければ、再試行しない。"
