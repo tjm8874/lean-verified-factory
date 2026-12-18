@@ -141,3 +141,9 @@ python3 scripts/measure_lean_coverage.py . --config templates/lean_coverage.toml
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+### 要件の解釈と実装を検査する
+
+- Gate 1 の前に `SPEC_CLARIFICATION_DIR=examples/spec-clarification` を指定すると、[候補仕様の結果が分かれる入力](examples/spec-clarification/README.md)を確認できます。未回答の論点がある場合や、回答後に候補が変わった場合はビルドを止めます。
+- Gate 2 では[関数の呼び出し先まで調べた結果](docs/TRUST_LEDGER.md)を確認できます。`LEAN_COVERAGE_CONFIG` と `LEAN_COVERAGE_BASELINE` を併用すると、前回からの後退を検出します。
+- Gate 3 で `TRANSFER_AUDIT_RECEIPT=transfer.json` を指定すると、[Lean と Go の実行結果](docs/TRANSFER_AUDIT.md)を比較し、片方の実装に加えた変更を検出できるか両側で検査します。

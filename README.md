@@ -167,3 +167,9 @@ python3 scripts/measure_lean_coverage.py . --config templates/lean_coverage.toml
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+### Check candidate rules and implementations
+
+- Before Gate 1, set `SPEC_CLARIFICATION_DIR=examples/spec-clarification` to [compare candidate rules](examples/spec-clarification/README.md). Missing or stale decisions stop the build.
+- At Gate 2, inspect the [call graph and trust ledger](docs/TRUST_LEDGER.md). Set `LEAN_COVERAGE_BASELINE` with `LEAN_COVERAGE_CONFIG` to check for regressions.
+- At Gate 3, set `TRANSFER_AUDIT_RECEIPT=transfer.json` to [compare the compiled Lean and Go examples](docs/TRANSFER_AUDIT.md) and check that the audit catches changes on either side.
