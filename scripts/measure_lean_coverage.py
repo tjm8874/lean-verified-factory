@@ -23,6 +23,7 @@ Go, Rust, CUDA/C++, and SQLite SQL codebases:
 Supports:
   - Zero-config auto-detection on Go+SQL (e.g. LeanRein) & Rust+CUDA (e.g. LeanSonic)
   - Optional `--config lean_coverage.toml` for `critical_globs` & fail-closed thresholds
+  - Static call closure, declined external boundaries and evidence-backed SCSC (docs/TRUST_LEDGER.md)
   - Optional `--baseline prev.json --ratchet` to block coverage regressions on PRs
   - JSON (`--json`), Markdown (`--markdown`), and concise terminal summary output
 
@@ -43,9 +44,16 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from . import trust_ledger as trust
+else:
+    import trust_ledger as trust
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -154,11 +162,11 @@ class ConstRecord:
     expr_idents: list[str]
     doc: str
     classification: str = "unverified"
-    matched_symbols: list[str] = field(default_factory=list)
-    matched_theorems: list[str] = field(default_factory=list)
+    matched_symbols: Sequence[str] = ()
+    matched_theorems: Sequence[str] = ()
 
 
-@dataclass
+@dataclass(slots=True)
 class FuncRecord:
     file: str
     lang: str
@@ -170,11 +178,12 @@ class FuncRecord:
     body_idents: list[str]
     doc: str
     classification: str = "unverified"
-    matched_symbols: list[str] = field(default_factory=list)
-    matched_theorems: list[str] = field(default_factory=list)
+    matched_symbols: Sequence[str] = ()
+    matched_theorems: Sequence[str] = ()
+    calls: list[tuple[str, str]] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class DecisionRecord:
     file: str
     lang: str
@@ -187,8 +196,8 @@ class DecisionRecord:
     magic_literals: list[str]
     doc: str
     classification: str = "unverified"
-    matched_symbols: list[str] = field(default_factory=list)
-    matched_theorems: list[str] = field(default_factory=list)
+    matched_symbols: Sequence[str] = ()
+    matched_theorems: Sequence[str] = ()
 
 
 def _first_matching_glob(rel_posix: str, globs: list[str]) -> str | None:
@@ -431,12 +440,19 @@ def find_verified_theorems_in_doc(doc: str, lean_index: LeanSpecIndex) -> list[s
     return hits
 
 
+# Skip ordinary source ranges in C before checking individual delimiters.
+_MASK_START = re.compile(r"""[/\x27"\x60]""")
+_RUST_START = re.compile(r"""[/\x27"]|\bb?r(?=#*")""")
+
+
 def _mask_c_like(text: str, nested_block_comments: bool = False, rust_mode: bool = False) -> str:
     """Replace comments and string/char literals with spaces while preserving line breaks."""
     n = len(text)
     out = list(text)
     i = 0
-    while i < n:
+    start = _RUST_START if rust_mode else _MASK_START
+    while match := start.search(text, i):
+        i = match.start()
         ch = text[i]
         # Line comment
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
@@ -571,14 +587,7 @@ def _line_offsets(text: str) -> list[int]:
 
 
 def _offset_to_line(offs: list[int], pos: int) -> int:
-    lo, hi = 0, len(offs) - 1
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        if offs[mid] <= pos:
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return hi + 1
+    return bisect_right(offs, pos)
 
 
 def _find_matching_brace(masked: str, open_idx: int) -> int:
@@ -610,26 +619,16 @@ def _find_matching_paren(masked: str, open_idx: int) -> int:
 
 
 def _extract_idents(snippet: str) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for m in QUALIFIED_IDENT_RE.finditer(snippet):
-        s = m.group(0)
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
-    for m in IDENT_RE.finditer(snippet):
-        s = m.group(0)
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
-    return out
+    names = QUALIFIED_IDENT_RE.findall(snippet) if "." in snippet or "::" in snippet else []
+    names.extend(IDENT_RE.findall(snippet))
+    return list(dict.fromkeys(names))
 
 
 def _extract_magic_literals(raw_snippet: str) -> list[str]:
     lits: list[str] = []
     seen: set[str] = set()
     # Strip line comments from raw snippet before searching for literals
-    cleaned = re.sub(r"//.*", "", raw_snippet)
+    cleaned = raw_snippet.partition("//")[0] if "\n" not in raw_snippet else re.sub(r"//.*", "", raw_snippet)
     for m in NUMERIC_LIT_RE.finditer(cleaned):
         val = m.group(0)
         if val not in TRIVIAL_NUMERIC_LITERALS and val not in seen:
@@ -761,6 +760,7 @@ def parse_rust_file(
         funcs.append(
             FuncRecord(
                 file=rel_path,
+                calls=trust.lexical_calls("rust", masked[m.start():brace_idx], body),
                 lang="rust",
                 name=name,
                 start_line=start_line,
@@ -941,6 +941,7 @@ def parse_cuda_file(
         funcs.append(
             FuncRecord(
                 file=rel_path,
+                calls=trust.lexical_calls("cuda", masked[m.start():brace_idx], body),
                 lang="cuda",
                 name=name,
                 start_line=start_line,
@@ -1064,6 +1065,7 @@ def parse_go_file_python(
         funcs.append(
             FuncRecord(
                 file=rel_path,
+                calls=[("dynamic", "Go AST unavailable")],
                 lang="go",
                 name=name,
                 start_line=start_line,
@@ -1163,7 +1165,7 @@ def parse_go_files_batch(
                     if payload is not None:
                         for fm in payload:
                             if fm.get("error"):
-                                continue
+                                raise ValueError(f"Go AST parse failed for {meta_by_abs[fm['path']][0]}")
                             rel, cfg_gen = meta_by_abs[fm["path"]]
                             is_gen = cfg_gen or bool(fm.get("is_generated", False))
                             pkg_by_file[rel] = fm.get("package", "")
@@ -1190,6 +1192,7 @@ def parse_go_files_batch(
                                         loc=f["loc"],
                                         is_generated=is_gen,
                                         body_idents=list(f.get("body_idents") or []),
+                                        calls=[(c["kind"], c["name"]) for c in f["calls"] or []],
                                         doc=f.get("doc") or "",
                                     )
                                 )
@@ -1355,6 +1358,7 @@ def parse_sql_file(
         funcs.append(
             FuncRecord(
                 file=rel_path,
+                calls=[("dynamic", "implicit SQLite trigger dispatch")],
                 lang="sql",
                 name=tname,
                 start_line=start_line,
@@ -1404,6 +1408,7 @@ def _build_ssot_symbol_table(
     """Collect qualified and safe-bare SSOT symbols exported by Lean-generated or L1-extracted files."""
     ssot_qualified: set[str] = set()
     ssot_bare: set[str] = set()
+    stems: dict[str, str] = {}
 
     def _register(name: str, file_path: str, lang: str) -> None:
         bare = name.split(".")[-1].split("::")[-1]
@@ -1414,8 +1419,9 @@ def _build_ssot_symbol_table(
             if pkg:
                 ssot_qualified.add(f"{pkg}.{bare}")
         elif lang == "rust":
-            stem = Path(file_path).stem
-            ssot_qualified.add(f"{stem}::{bare}")
+            if file_path not in stems:
+                stems[file_path] = Path(file_path).stem
+            ssot_qualified.add(f"{stems[file_path]}::{bare}")
         elif lang == "cuda":
             ssot_qualified.add(f"verified::{bare}")
 
@@ -1553,6 +1559,9 @@ def measure_repository(
     use_go_ast: bool = True,
     require_go_ast: bool = False,
     top_hotspots: int = 10,
+    require_call_closed: bool = False,
+    declined_boundaries: dict[str, str] | None = None,
+    scsc_inputs: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     repo_root = repo_root.resolve()
     if spec_dir is None:
@@ -1651,12 +1660,12 @@ def measure_repository(
             c.matched_theorems = thm_hits
 
     # Classify functions and build lookup for enclosing functions
-    fn_class_by_key: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    fn_by_key: dict[tuple[str, str], FuncRecord] = {}
     for f in all_funcs:
+        fn_by_key[(f.file, f.name)] = f
         bare_fn = f.name.split(".")[-1]
         if f.is_generated or f.name in extracted_set or bare_fn in extracted_set or bare_fn.lower() in extracted_set:
             f.classification = "l1_generated_or_extracted"
-            fn_class_by_key[(f.file, f.name)] = (f.classification, [])
             continue
         sym_hits = _match_ssot_symbols(f.body_idents, ssot_qualified, ssot_bare)
         thm_hits = find_verified_theorems_in_doc(f.doc, lean_index)
@@ -1667,12 +1676,11 @@ def measure_repository(
         elif thm_hits:
             f.classification = "l3_theorem_anchored"
             f.matched_theorems = thm_hits
-        fn_class_by_key[(f.file, f.name)] = (f.classification, thm_hits)
 
     # Classify decisions & loops
     for d in all_decisions:
-        enclosing_cls, enclosing_thms = fn_class_by_key.get((d.file, d.enclosing_fn), ("unverified", []))
-        if d.is_generated or enclosing_cls == "l1_generated_or_extracted":
+        enclosing = fn_by_key.get((d.file, d.enclosing_fn))
+        if d.is_generated or (enclosing and enclosing.classification == "l1_generated_or_extracted"):
             d.classification = "lean_guarded"
             continue
         sym_hits = _match_ssot_symbols(d.cond_idents, ssot_qualified, ssot_bare)
@@ -1684,9 +1692,9 @@ def measure_repository(
         if local_thms:
             d.classification = "theorem_anchored"
             d.matched_theorems = local_thms
-        elif enclosing_thms:
+        elif enclosing and enclosing.matched_theorems:
             d.classification = "theorem_anchored"
-            d.matched_theorems = enclosing_thms
+            d.matched_theorems = enclosing.matched_theorems
 
     overall = _summarize_scope(all_consts, all_funcs, all_decisions)
 
@@ -1746,8 +1754,27 @@ def measure_repository(
     eval_scope_name = "critical_domain" if critical_summary is not None else "overall"
     eval_scope = critical_summary if critical_summary is not None else overall
 
+    selected = {f.file for f in crit_funcs} if crit_globs else None
+    # Release source-level evidence before allocating the call graph.
+    symbol_count = len(ssot_bare)
+    del all_consts, all_decisions, go_cs, go_ds, fn_by_key, ssot_bare, ssot_qualified
+    if crit_globs:
+        del crit_consts, crit_decs
+    for f in all_funcs:
+        f.body_idents.clear()
+    ledger = trust.build_ledger(
+        repo_root, all_funcs, pkg_by_file, selected,
+        declined_boundaries if declined_boundaries is not None else {},
+    )
+    score, components = trust.scsc(ledger, scsc_inputs)
+    if require_call_closed and (ledger["total"] == 0 or ledger[trust.CLOSED] != ledger["total"]):
+        violations.append({"rule": "call_closure_required", "scope": eval_scope_name,
+                           "closed": ledger[trust.CLOSED], "total": ledger["total"]})
     if thresholds:
+        if not 0 <= thresholds.get("min_call_closed_pct", 0) <= 100:
+            raise ValueError("min_call_closed_pct must be between 0 and 100")
         checks = [
+            ("min_call_closed_pct", ledger["call_closed_pct"]),
             ("min_const_ssot_pct", eval_scope["constants"]["ssot_pct"]),
             ("min_const_verified_pct", eval_scope["constants"]["verified_pct"]),
             ("min_fn_ssot_wired_pct", eval_scope["functions"]["ssot_wired_pct"]),
@@ -1767,6 +1794,8 @@ def measure_repository(
                 })
 
     scope_drift: dict[str, Any] | None = None
+    if ratchet and baseline_path is None:
+        violations.append({"rule": "missing_baseline", "detail": "--ratchet requires --baseline"})
     if baseline_path is not None:
         if not baseline_path.is_file():
             if ratchet:
@@ -1799,16 +1828,21 @@ def measure_repository(
                                 "tolerance": ratchet_tolerance,
                             })
 
+                violations.extend(trust.regressions(ledger, base, ratchet_tolerance))
+
     return {
         "schema_version": 1,
         "status": "PASS" if not violations else "FAIL",
+        "trust_ledger": ledger,
+        "scsc_score": score,
+        "scsc_components": components,
         "repo_name": repo_root.name,
         "files_scanned": files_scanned,
         "go_parser": go_parser,
         "lean_spec": {
             "lean_files": lean_index.lean_files,
             "theorems_indexed": len(lean_index.short_theorems),
-            "ssot_exported_symbols": len(ssot_bare),
+            "ssot_exported_symbols": symbol_count,
             "extracted_model_defs": len(lean_index.extracted_fn_names),
         },
         "overall": overall,
@@ -1888,6 +1922,16 @@ def format_report_text(rep: dict[str, Any], markdown: bool = False) -> str:
     for lang, sc in rep["by_language"].items():
         _emit_scope(f"Language: {lang}", sc)
 
+    ledger = rep["trust_ledger"]
+    lines.append("\n### Trust Ledger" if markdown else "\n[Trust Ledger]")
+    lines.append(f"- {rep['evaluated_scope']} call-closed {ledger[trust.CLOSED]}/{ledger['total']} "
+                 f"({ledger['call_closed_pct']:.2f}%)")
+    for key in (trust.CLOSED, trust.OPEN, trust.RISK, trust.UNVERIFIED, trust.DECLINED):
+        lines.append(f"- {key} = {ledger[key]}")
+    score = rep["scsc_score"]
+    lines.append("- scsc_score = " + ("unavailable" if score is None else f"{score:.6f}"))
+    lines.append("- " + ", ".join(f"{k}={v if v is not None else 'missing'}"
+                                 for k, v in rep["scsc_components"].items()))
     if rep["top_unverified_hotspots"]:
         lines.append("\n### Top Unverified Hotspots" if markdown else "\n[Top Unverified Hotspots]")
         if markdown:
@@ -1942,6 +1986,8 @@ def main() -> int:
     ap.add_argument("--ratchet", action="store_true", help="Fail if any coverage metric regresses below --baseline")
     ap.add_argument("--ratchet-tolerance", type=float, default=0.0, help="Allowed percentage-point tolerance for ratchet")
     ap.add_argument("--no-go-ast", action="store_true", help="Force Python Go scanner instead of `go/ast` helper")
+    ap.add_argument("--require-call-closed", action="store_true", help="Require nonempty 100%% call closure")
+    ap.add_argument("--scsc-inputs", type=Path, help="JSON with theorem_build, spec_faithfulness and ssot_diff fractions")
     ap.add_argument("--require-go-ast", action="store_true", help="Fail closed if Go files exist and compiler-grade go/ast parsing fails")
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
     ap.add_argument("--markdown", action="store_true", help="Emit Markdown tables")
@@ -1960,6 +2006,7 @@ def main() -> int:
     extracted_functions: list[str] = []
     thresholds: dict[str, float] = {}
 
+    cov = {}
     if args.config:
         cfg_path = Path(args.config)
         if not cfg_path.is_file():
@@ -1980,6 +2027,11 @@ def main() -> int:
         thresholds = {k: float(v) for k, v in cfg.get("thresholds", {}).items()}
 
     try:
+        evidence = None
+        if args.scsc_inputs:
+            evidence = json.loads(args.scsc_inputs.read_text(encoding="utf-8"))
+            if evidence is None:
+                raise ValueError("SCSC inputs must be a JSON object")
         report = measure_repository(
             repo_root=repo_root,
             spec_dir=spec_dir,
@@ -1993,8 +2045,11 @@ def main() -> int:
             ratchet_tolerance=args.ratchet_tolerance,
             use_go_ast=not args.no_go_ast,
             require_go_ast=args.require_go_ast,
+            require_call_closed=args.require_call_closed,
+            declined_boundaries=cov.get("declined_boundaries", {}),
+            scsc_inputs=evidence,
         )
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, TypeError, OSError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
 

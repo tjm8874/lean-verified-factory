@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # One-command 5-Machine-Gate deterministic runner (fail-closed Gate 1).
 # Customize via environment variables so any repository can adopt it cleanly:
+#   SPEC_CLARIFICATION_DIR  (optional) — verify the decision ledger before building
+#   TRANSFER_AUDIT_RECEIPT  (optional) — write a fresh dual-mutation receipt for the factory examples
+#   LEAN_COVERAGE_BASELINE  (optional) — enable the ratchet with LEAN_COVERAGE_CONFIG
 #   LEAN_SPEC_DIR            (default: spec) — Gate 1: Lean 4 lexical + env collectAxioms + `lake build`
 #   ALLOW_SKIP_GATE1         (default: 0)    — MUST be explicitly set to 1 to skip missing spec/lake
 #   LEAN_ENV_AXIOM_AUDIT     (default: 1)    — Run environment-level `collectAxioms` when lake builds
@@ -27,6 +30,11 @@ ALLOW_SKIP_GATE1="${ALLOW_SKIP_GATE1:-0}"
 LEAN_ENV_AXIOM_AUDIT="${LEAN_ENV_AXIOM_AUDIT:-1}"
 LEAN_SPEC_FAITHFULNESS="${LEAN_SPEC_FAITHFULNESS:-1}"
 HYGIENE_ROOT="${HYGIENE_ROOT:-.}"
+
+if [ -n "${SPEC_CLARIFICATION_DIR:-}" ]; then
+  python3 "$SCRIPT_DIR/check_spec_clarification.py" "$SPEC_CLARIFICATION_DIR"
+  unset SPEC_CLARIFICATION_DIR
+fi
 
 echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
 if [ -d "$LEAN_SPEC_DIR" ]; then
@@ -105,6 +113,9 @@ if [ -n "${LEAN_COVERAGE_CONFIG:-}" ]; then
   if [ "${LEAN_COVERAGE_REQUIRE_GO_AST:-0}" = "1" ]; then
     COV_ARGS+=(--require-go-ast)
   fi
+  if [ -n "${LEAN_COVERAGE_BASELINE:-}" ]; then
+    COV_ARGS+=(--baseline "$LEAN_COVERAGE_BASELINE" --ratchet)
+  fi
   python3 "$SCRIPT_DIR/measure_lean_coverage.py" "${COV_ARGS[@]}"
 fi
 if [ -n "${STATIC_CMD:-}" ]; then
@@ -112,6 +123,10 @@ if [ -n "${STATIC_CMD:-}" ]; then
 fi
 
 echo "=== [Gate 3] Differential, Golden & Guard-Mutation Tests ==="
+if [ -n "${TRANSFER_AUDIT_RECEIPT:-}" ]; then
+  python3 "$SCRIPT_DIR/check_transfer_audit.py" --harness-mutation --out "$TRANSFER_AUDIT_RECEIPT"
+  unset TRANSFER_AUDIT_RECEIPT
+fi
 if [ -n "${DIFF_TEST_CMD:-}" ]; then
   eval "$DIFF_TEST_CMD"
 else

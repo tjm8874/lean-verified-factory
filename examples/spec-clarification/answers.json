@@ -1,0 +1,18 @@
+{
+  "limit": {
+    "A": "allow",
+    "B": "deny",
+    "basis_sha256": "6b316687b71c59db8558b9df7a3ab3b8848f0c58255f789898807ad371a86148",
+    "choice": "A",
+    "input": 10,
+    "question": "利用件数が上限と同じ場合も許可しますか？"
+  },
+  "zero": {
+    "A": null,
+    "B": "wait",
+    "basis_sha256": "6b316687b71c59db8558b9df7a3ab3b8848f0c58255f789898807ad371a86148",
+    "choice": "B",
+    "input": 0,
+    "question": "空き枠がない場合は受付を拒否しますか？"
+  }
+}

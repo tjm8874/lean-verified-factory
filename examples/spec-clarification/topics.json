@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "seed": 60,
+  "count": 64,
+  "topics": [
+    {"id": "limit", "question": "利用件数が上限と同じ場合も許可しますか？", "maximum": 1000000, "boundaries": [10]},
+    {"id": "zero", "question": "空き枠がない場合は受付を拒否しますか？", "maximum": 16, "boundaries": [0]},
+    {"id": "retry", "question": "再試行は3回までですか？", "maximum": 10, "boundaries": [3]}
+  ]
+}

@@ -1,0 +1,44 @@
+/- The driver prepends unmodified definitions from Quota.Policy and Rules.
+   The quota CLI and the roundtrip emitter have their entry points renamed. -/
+
+def checkQuota (mode : String) (args : List String) : IO UInt32 := do
+  match args.map String.toNat? with
+  | [some a, some b, some c] =>
+    match mode with
+    | "limit10" => IO.println (Quota.dispatch a b 10)
+    | "strict" => IO.println (if a + b < c then "allow" else "deny")
+    | "swap" => IO.println (Quota.dispatch a c b)
+    | _ => return ← quotaMain args
+    return 0
+  | _ => quotaMain args
+
+def checkWords (mode : String) (args : List String) : IO UInt32 := do
+  match args.map String.toNat? with
+  | [some a, some b] =>
+    if a < 2^32 && b < 2^32 then
+      let x := a.toUInt32
+      let y := b.toUInt32
+      let total := sumRule (if mode == "subtract" then (· - ·) else (· + ·)) x y
+      let fits := fitsRule (fun i j =>
+        if mode == "strict" then decide (i < j) else decide (i ≤ j)) x y
+      let left := remainingRule (fun i j => decide (i ≤ j)) (· - ·)
+        (if mode == "wrap" then (fun _ t _ => t) else cond) 0 x y
+      IO.println s!"{total} {fits} {left}"
+      return 0
+  | _ => pure ()
+  IO.eprintln "expected two UInt32 values"
+  return 2
+
+def main (args : List String) : IO UInt32 := do
+  if args == ["emit"] then
+    emitPolicy
+    return 0
+  let [domain, mode] := args | return 2
+  let input ← IO.getStdin
+  repeat
+    let line ← input.getLine
+    if line.isEmpty then break
+    let xs := (line.dropEnd 1).toString.splitOn " "
+    let rc ← if domain == "quota" then checkQuota mode xs else checkWords mode xs
+    if rc != 0 then return rc
+  return 0

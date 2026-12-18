@@ -20,6 +20,8 @@ import (
 	"go/printer"
 	"go/token"
 	"os"
+	"path"
+	"strconv"
 	"strings"
 )
 
@@ -30,7 +32,14 @@ type ConstInfo struct {
 	Doc        string   `json:"doc"`
 }
 
+// Call distinguishes direct references from values that may dispatch dynamically.
+type Call struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
 type FuncInfo struct {
+	Calls      []Call   `json:"calls"`
 	Name       string   `json:"name"`
 	Receiver   string   `json:"receiver,omitempty"`
 	StartLine  int      `json:"start_line"`
@@ -135,6 +144,61 @@ func commentNearLine(fset *token.FileSet, comments []*ast.CommentGroup, line int
 	return strings.Join(parts, "\n")
 }
 
+func importNames(file *ast.File) map[string]string {
+	names := make(map[string]string)
+	for _, spec := range file.Imports {
+		value, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		key := path.Base(value)
+		if spec.Name != nil {
+			key = spec.Name.Name
+		}
+		names[key] = value
+	}
+	return names
+}
+
+// Never treat a local function value or an interface method as a same-named
+// package function. For methods, bind only named receiver types with a
+// matching declaration. Unresolved selectors are risks, not closed leaves.
+func callee(expr ast.Expr, imports map[string]string) Call {
+	switch v := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if v.Obj != nil {
+			switch v.Obj.Kind {
+			case ast.Var:
+				return Call{"dynamic", v.Name}
+			case ast.Typ:
+				return Call{"conversion", v.Name}
+			}
+		}
+		return Call{"local", v.Name}
+	case *ast.SelectorExpr:
+		if id, ok := v.X.(*ast.Ident); ok {
+			if id.Obj == nil {
+				if pkg, ok := imports[id.Name]; ok {
+					return Call{"import", pkg + "." + v.Sel.Name}
+				}
+			} else if f, ok := id.Obj.Decl.(*ast.Field); ok {
+				ty := f.Type
+				if ptr, ok := ty.(*ast.StarExpr); ok {
+					ty = ptr.X
+				}
+				if name, ok := ty.(*ast.Ident); ok {
+					return Call{"method", name.Name + "." + v.Sel.Name}
+				}
+			}
+			return Call{"dynamic", id.Name + "." + v.Sel.Name}
+		}
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.StructType, *ast.InterfaceType:
+		return Call{"conversion", "type"}
+	}
+	// Includes indexed function values and generic instantiations we cannot distinguish.
+	return Call{"dynamic", "indirect"}
+}
+
 func parseFile(path string) FileMetrics {
 	fm := FileMetrics{
 		Path:      path,
@@ -157,6 +221,7 @@ func parseFile(path string) FileMetrics {
 		return fm
 	}
 	fm.Package = file.Name.Name
+	imports := importNames(file)
 
 	// 1. Constants (package-level and local)
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -339,7 +404,18 @@ func parseFile(path string) FileMetrics {
 			doc = fd.Doc.Text()
 		}
 		bodyIdents, _ := collectIdentsAndLiterals(fd.Body)
+		var calls []Call
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if x, ok := n.(*ast.CallExpr); ok {
+				call := callee(x.Fun, imports)
+				if call.Kind != "conversion" {
+					calls = append(calls, call)
+				}
+			}
+			return true
+		})
 		fm.Functions = append(fm.Functions, FuncInfo{
+			Calls:      calls,
 			Name:       fullName,
 			Receiver:   recv,
 			StartLine:  startLine,

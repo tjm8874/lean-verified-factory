@@ -17,3 +17,11 @@ All code and prompts in `lean-verified-factory` are authored clean-room under th
 - Factory #50 references Jack Li and Sophia Li, [Repair, Retry, and the Cost of Hindsight](https://arxiv.org/abs/2610.22698), for controlled retry evaluation.
 - Factory #51 references Hojae Han et al., [ShadowBench](https://arxiv.org/abs/2608.29270) (CC BY 4.0), for the shadow-property approach and Matthew Doty et al., *A Compile-Validated Proof Synthesis Benchmark over 57 Lean 4 Repositories*, for definition and kernel tampering categories.
 - Factory #53 draws on the proposal threshold and recurrence criteria in [arXiv:2612.14604](https://arxiv.org/abs/2612.14604). Implementations are original. The [CI excerpts](examples/ci-diagnostics/README.md) come from the linked project runs.
+
+### Specification and implementation checks
+
+The following project issues supplied the design references. All code and fixtures are original.
+
+- #59 draws on [Diffo](https://arxiv.org/abs/2612.15219) by Yifeng He, Yinzhe Zhao and Hao Chen for differential transfer checks, [Isomorphism Is Not Enough](https://arxiv.org/abs/2605.23772) by Alessandro Sosso, Akhil Arora and Bas Spitters for behavioral checks, and [Aqueduct](https://arxiv.org/abs/2610.30188) by Zhe Ye et al. for mutation sensitivity.
+- #60 adapts the candidate comparison in Stage 1 of [LeanHardware](https://arxiv.org/abs/2612.05355).
+- #61 draws on the [trust ledger](https://arxiv.org/abs/2609.38237) by Ishan K. Singavarapu and Manish Bhatt, [EasyProver](https://arxiv.org/abs/2610.38174) by Debargha Ganguly et al. and the geometric score in *VeriBench* by Brando Miranda et al.
