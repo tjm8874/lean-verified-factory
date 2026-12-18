@@ -80,7 +80,7 @@ def extract_theorem_signatures(root: Path) -> dict[str, dict]:
     return out
 
 
-def definition_closures(root: Path, found: dict) -> dict[str, str]:
+def _compiled_graph(root: Path, found: dict, entry: str) -> list[str]:
     """Opt-in for trusted Lake projects with source roots at spec_dir."""
     from check_lean_axioms import audit_lean_dir, lean_module_names
 
@@ -98,7 +98,7 @@ def definition_closures(root: Path, found: dict) -> dict[str, str]:
     code = "\n".join("import " + m for m in mods.values()) + "\n"
     code += Path(__file__).with_name("definition_closure.lean").read_text()
     names = ", ".join("`" + m for m in mods.values())
-    code += f"\n#eval lockGraph #[{names}] #[{', '.join(targets)}]\n"
+    code += f"\n#eval {entry} #[{names}] #[{', '.join(targets)}]\n"
     # Refresh even if a previous build succeeded before the source changed.
     for cmd, stdin in [(["lake", "build", *mods], None), (["lake", "env", "lean", "--stdin"], code)]:
         try:
@@ -107,8 +107,91 @@ def definition_closures(root: Path, found: dict) -> dict[str, str]:
             raise ValueError("closure tooling unavailable") from exc
         if proc.returncode:
             raise ValueError("closure elaboration failed: " + (proc.stdout + proc.stderr)[-700:])
+    return proc.stdout.splitlines()
+
+
+def proof_dependencies(root: Path, found: dict) -> dict:
+    """Follow compiled theorem/definition bodies, keeping opaque nodes terminal."""
+    nodes, kinds, roots, required_axioms, symbols = {}, {}, {}, {}, set()
+    done = []
+    for line in _compiled_graph(root, found, "proofGraph"):
+        tag, _, payload = line.partition(" ")
+        if tag == "DEP_ROOT":
+            key, name = json.loads(payload)
+            if key in roots:
+                raise ValueError("duplicate proof target")
+            roots[key] = name
+        elif tag == "DEP_NODE":
+            name, kind, symbol, spec, body, axioms = json.loads(payload)
+            if name in kinds:
+                raise ValueError("duplicate proof node")
+            kinds[name] = kind
+            nodes[name] = (spec, body)
+            if axioms:
+                required_axioms[name] = axioms
+            if symbol:
+                symbols.add(name)
+        elif tag == "DEP_IMPORT":
+            name, kind, axioms = json.loads(payload)
+            if name in kinds:
+                raise ValueError("duplicate proof import")
+            kinds[name] = kind
+            required_axioms[name] = axioms
+        elif tag == "DEP_DONE":
+            done.append(int(payload))
+    if not nodes or done != [len(nodes)] or roots.keys() != found.keys() or not set(roots.values()) <= nodes.keys():
+        raise ValueError("incomplete proof graph")
+    if any(x not in kinds for spec, body in nodes.values() for x in spec + body):
+        raise ValueError("dangling proof edge")
+
+    def walk(edges, proof):
+        stack, seen = list(edges), set()
+        while stack:
+            n = stack.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            if n in nodes:
+                spec, body = nodes[n]
+                if not proof:
+                    stack.extend(spec)
+                if proof or kinds[n] == "definition":
+                    stack.extend(body)
+        return seen
+
+    exercised = set()
+    for n, (_, body) in nodes.items():
+        if kinds[n] == "theorem":
+            exercised.update(walk(body, True) - {n})
+
+    impact, records = {}, {}
+    for key, n in sorted(roots.items()):
+        spec, body = nodes[n]
+        deps = walk(body, True) - {n}
+        axioms = {a for d in deps for a in required_axioms.get(d, ())}
+        axioms.update(d for d in deps if kinds[d] == "axiom")
+        for dep in sorted(deps | axioms):
+            if dep in axioms or kinds[dep] in ("theorem", "opaque"):
+                impact.setdefault(dep, []).append(key)
+        records[key] = {
+            "declaration": n,
+            "spec_deps": sorted(walk(spec, False)),
+            "proof_deps": sorted(set(body)),
+            "proof_used_theorems": sorted(d for d in deps if kinds[d] == "theorem"),
+            "proof_used_axioms": sorted(axioms),
+            "proof_used_opaques": sorted(d for d in deps if kinds[d] == "opaque"),
+        }
+    return {
+        "theorems": records,
+        "assumption_impact": {n: {"count": len(keys), "theorems": keys}
+                              for n, keys in sorted(impact.items())},
+        "unexercised_spec_symbols": sorted(symbols - exercised),
+    }
+
+
+def definition_closures(root: Path, found: dict) -> dict[str, str]:
     rows = {key: {} for key in found}
-    for line in proc.stdout.splitlines():
+    for line in _compiled_graph(root, found, "lockGraph"):
         if line.startswith("LOCK_ROW "):
             key, decl, typ, body = json.loads(line[9:])
             if key not in rows or decl in rows[key]:
@@ -188,13 +271,16 @@ def invalid_locks(exc: Exception) -> dict:
     }
 
 
-def verify_locks(root: Path, locks_data: dict) -> dict:
+def verify_locks(root: Path, locks_data: dict, *, proof_deps=False) -> dict:
     try:
         entries = _entries(locks_data)
         found = extract_theorem_signatures(root)
         selected = {e["theorem"]: found[e["theorem"]] for e in entries
                     if "closure_sha256" in e and e["theorem"] in found}
         closures = definition_closures(root, selected) if selected else {}
+        if proof_deps:
+            graph = proof_dependencies(root, {e["theorem"]: found[e["theorem"]]
+                                             for e in entries if e["theorem"] in found})
     except (OSError, ValueError) as exc:
         return invalid_locks(exc)
     violations: list[dict] = []
@@ -221,6 +307,7 @@ def verify_locks(root: Path, locks_data: dict) -> dict:
     return {
         "status": "PASS" if not violations else "FAIL",
         "locks_checked": checked,
+        **({"proof_graph": graph} if proof_deps else {}),
         "theorems_discovered": len(found),
         "violations": len(violations),
         "findings": violations,
@@ -232,10 +319,13 @@ def main() -> int:
     parser.add_argument("spec_dir", help="Root directory containing .lean files")
     parser.add_argument("--locks", required=True, help="Path to theorem_locks.json")
     parser.add_argument("--closure", action="store_true", help="Require trusted Lake definition closures")
+    parser.add_argument("--proof-deps", action="store_true", help="Include the compiled proof graph in --json verification")
     parser.add_argument("--generate", action="store_true", help="Generate/overwrite locks file from current spec_dir")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
+    if args.proof_deps and (args.generate or not args.json):
+        parser.error("--proof-deps requires --json verification")
     root = Path(args.spec_dir)
     locks_path = Path(args.locks)
     if args.generate:
@@ -268,7 +358,7 @@ def main() -> int:
         data = read_locks(locks_path)
         if args.closure and any("closure_sha256" not in e for e in _entries(data)):
             raise ValueError("Missing required closure")
-        res = verify_locks(root, data)
+        res = verify_locks(root, data, proof_deps=args.proof_deps)
     except (OSError, ValueError) as exc:
         res = invalid_locks(exc)
     if args.json:

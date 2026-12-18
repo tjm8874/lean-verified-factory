@@ -108,6 +108,26 @@ def hasDominatingGuard (hyps : Array Expr) (target : Name) : Bool :=
         else #[`LE.le, `LT.lt, `GE.ge, `GT.gt]
       !(exprHasConst h guardConsts).isEmpty
 
+open Lean Meta in
+private def inspectProof (mod : Name) (ti : TheoremVal) : MetaM Unit := do
+  -- Open dependent binders once, then substitute the same fresh variables
+  -- into the proof. Partial applications are eta-expanded by mkAppN.
+  forallTelescope ti.type fun xs conclusion => do
+    let body := (mkAppN ti.value xs).headBeta
+    let used := (collectFVars {{}} body).fvarSet
+    for x in xs, index in [:xs.size] do
+      if !used.contains x.fvarId! && (← isProp (← inferType x)) then
+        let line := (← findDeclarationRanges? ti.name).map (·.range.pos.line)
+        let name := (← x.fvarId!.getDecl).userName
+        IO.println ("ENV_UNUSED_HYPOTHESIS:" ++ (Json.arr #[toJson mod.toString,
+          toJson ti.name.toString, toJson line, toJson name.toString, toJson index]).compress)
+    unless isFalseExpr conclusion do
+      let deps := ti.value.getUsedConstants
+      for n in [`False.elim, `absurd, `Empty.elim] do
+        if deps.contains n then
+          IO.println ("ENV_CONTRADICTION_DISCHARGE:" ++ (Json.arr #[
+            toJson ti.name.toString, toJson n.toString]).compress)
+
 open Lean in
 partial def inspectTheoremExpr (declName : Name) (ty : Expr) : MetaM Unit := do
   let rec collectBinders (e : Expr) (hyps : Array Expr) (hasDense : Bool) : MetaM (Array Expr × Expr × Bool) := do
@@ -139,6 +159,7 @@ open Lean in
       if info.name.isInternal then continue
       if let .thmInfo ti := info then
         inspectTheoremExpr info.name ti.type
+        inspectProof mod ti
         checked := checked + 1
     IO.println s!"ENV_JUNK_MODULE:{{decls.size}}:{{checked}}:{{mod}}"
   IO.println "ENV_JUNK_SCAN_DONE"
@@ -643,6 +664,37 @@ def parse_env_scan_output(stdout: str) -> dict:
     }
 
 
+def proof_diagnostics(stdout: str, root: Path, names: list[str]) -> dict:
+    """Bind exceptions to the compiled declaration's module and source line."""
+    unused, allowed, contradiction = [], [], []
+    sources = {}
+    for raw in stdout.splitlines():
+        rule, _, data = raw.partition(":")
+        if rule == "ENV_UNUSED_HYPOTHESIS":
+            module, theorem, line, binder, index = json.loads(data)
+            if module not in names or not isinstance(theorem, str) or not isinstance(binder, str) or type(index) is not int:
+                raise ValueError("invalid hypothesis record")
+            row = dict(rule=rule, module=module, theorem=theorem, line=line, binder=binder, index=index)
+            if module not in sources:
+                sources[module] = root.joinpath(*module.split(".")).with_suffix(".lean").read_text(encoding="utf-8").splitlines()
+            lines = sources[module]
+            if line is not None and (type(line) is not int or not 1 <= line <= len(lines)):
+                raise ValueError("invalid declaration location")
+            previous = lines[line - 2] if line and line > 1 else ""
+            waiver = re.fullmatch(r"\s*--\s*allow-unused-hyp:\s*(\S.*)", previous)
+            if waiver:
+                allowed.append(dict(row, reason=waiver[1].strip()))
+            else:
+                unused.append(row)
+        elif rule == "ENV_CONTRADICTION_DISCHARGE":
+            theorem, via = json.loads(data)
+            if via not in ("False.elim", "absurd", "Empty.elim") or not isinstance(theorem, str):
+                raise ValueError("invalid contradiction record")
+            contradiction.append(dict(rule=rule, theorem=theorem, via=via))
+    return dict(env_unused_hypotheses=unused, allowed_unused_hypotheses=allowed,
+                env_contradiction_discharges=contradiction)
+
+
 def _scan_counts(stdout: str, names: list[str], root: Path) -> dict:
     records = [s for s in stdout.splitlines() if s.startswith("ENV_")]
     if not records or records[-1] != "ENV_JUNK_SCAN_DONE" or records.count("ENV_JUNK_SCAN_DONE") != 1:
@@ -650,6 +702,8 @@ def _scan_counts(stdout: str, names: list[str], root: Path) -> dict:
     counts = {}
     for line in records[:-1]:
         if re.fullmatch(r"ENV_(JUNK_CANDIDATE|VACUOUS|UNGUARDED):.+::.+", line):
+            continue
+        if line.startswith(("ENV_UNUSED_HYPOTHESIS:", "ENV_CONTRADICTION_DISCHARGE:")):
             continue
         match = re.fullmatch(r"ENV_JUNK_MODULE:([0-9]{1,12}):([0-9]{1,12}):(.+)", line)
         if not match:
@@ -691,17 +745,19 @@ def run_env_junk_scan(root: Path, modules: list[str]) -> dict:
         if proc.returncode:
             raise ValueError(f"Lean scan failed ({proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}")
         counts = _scan_counts(proc.stdout, list(names), root)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        diagnostics = proof_diagnostics(proc.stdout, root, list(names))
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
         return {"status": "FAIL", "detail": str(exc)}
     parsed = parse_env_scan_output(proc.stdout)
     return {
-        "status": "FAIL" if parsed["env_vacuous"] or parsed["env_unguarded"] else "PASS",
+        "status": "FAIL" if diagnostics["env_unused_hypotheses"] or parsed["env_vacuous"] or parsed["env_unguarded"] else "PASS",
         "modules_checked": len(counts),
         "declarations_checked": sum(c["declarations"] for c in counts.values()),
         "theorems_checked": sum(c["theorems"] for c in counts.values()),
         "modules_without_theorems": [m for m, c in counts.items() if not c["theorems"]],
         "module_counts": counts,
         **parsed,
+        **diagnostics,
         "stderr": proc.stderr[-400:],
     }
 
@@ -846,7 +902,7 @@ def main() -> int:
         res["env_check"] = env_res
         if env_res["status"] != "PASS":
             res["status"] = "FAIL"
-            res["violations"] += max(1, len(env_res.get("env_vacuous", [])) + len(env_res.get("env_unguarded", [])))
+            res["violations"] += max(1, len(env_res.get("env_vacuous", [])) + len(env_res.get("env_unguarded", [])) + len(env_res.get("env_unused_hypotheses", [])))
     if args.spec_mutation:
         mut_res = run_spec_premise_mutation(root, Path(args.locks) if args.locks else None)
         res["spec_mutation"] = mut_res
@@ -861,6 +917,9 @@ def main() -> int:
         if args.env_check:
             print(f"ENV CHECK {env_res['status']}: {env_res.get('theorems_checked', 0)} theorems, "
                   f"modules without theorems={env_res.get('modules_without_theorems', [])} {env_res.get('detail', '')}")
+            for key in ("env_unused_hypotheses", "allowed_unused_hypotheses", "env_contradiction_discharges"):
+                for finding in env_res.get(key, []):
+                    print(f"  [{finding['rule']}] {finding['theorem']} {finding.get('binder', finding.get('via'))} {finding.get('reason', '')}")
             for key in ("env_vacuous", "env_unguarded"):
                 for finding in env_res.get(key, []):
                     print(f"  [{key}] {finding['theorem']} {finding.get('detail', finding.get('const'))}")

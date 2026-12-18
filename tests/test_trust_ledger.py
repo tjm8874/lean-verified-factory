@@ -129,6 +129,35 @@ func UnsafeName(Driver func() int) int { return Driver() }
         with self.assertRaisesRegex(ValueError, "AST parse failed"):
             self.measure(require_go_ast=True)
 
+    def test_rust_destructuring_does_not_inherit_function_evidence(self):
+        base = self.root / "base.json"
+        for body, status in [
+            ("checked()", trust.CLOSED),
+            ("raw()", trust.OPEN),
+            ("let [checked] = [raw]; checked()", trust.RISK),
+            ("let (checked,) = (raw,); checked()", trust.RISK),
+            ("let ([mut checked], _) = ([raw], 0); checked()", trust.RISK),
+            ("let [other] = [raw]; checked()", trust.CLOSED),
+            ("let Wrapper { f: checked } = w; checked()", trust.RISK),
+            ("match [raw] { [checked] => checked() }", trust.RISK),
+            ("let f = |[checked]: [fn() -> u32; 1]| checked(); f([raw])", trust.RISK),
+            ("if let Some([checked]) = value { checked() } else { 0 }", trust.RISK),
+        ]:
+            with self.subTest(body=body):
+                self.put("lib.rs", """fn raw() -> u32 { 4 }
+// Checks.checked_id
+fn checked() -> u32 { 1 }
+// Checks.checked_id
+pub fn outer() -> u32 { """ + body + " }")
+                result = self.measure(baseline_path=base, ratchet=base.exists())
+                row = self.rows(result)["outer"]
+                self.assertEqual(row["status"], status, row)
+                self.assertEqual(result["status"], "PASS" if status == trust.CLOSED else "FAIL")
+                if status == trust.RISK:
+                    self.assertFalse(any(c.endswith(":checked") for c in row.get("callees", [])))
+                if not base.exists():
+                    base.write_text(json.dumps(result))
+
     def test_rust_and_cuda_shadowing_indirection_and_ffi(self):
         self.put(
             "lib.rs",

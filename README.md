@@ -141,7 +141,10 @@ DIFF_TEST_CMD="cargo test --release" \
 ./scripts/check_all_gates.sh
 ```
 
-Set `LEAN_ENV_SPEC_AUDIT=1` to inspect compiled theorem types after a successful Lake build. Use `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` for per-module declaration and theorem counts, including modules without theorems.
+Set `LEAN_ENV_SPEC_AUDIT=1` to inspect compiled theorem types and proof terms after a successful Lake build. Unused Prop binders fail the check. Put `-- allow-unused-hyp: reason` immediately above a theorem to record a reviewed exception. Contradiction eliminators are reported for review. The audit uses one Lean process and scales with term size. Keep source mutation for semantic checks.
+
+For a trusted Lake project, run `python3 scripts/check_theorem_locks.py spec --locks theorem_locks.json --proof-deps --json`. The report separates specification dependencies, direct proof edges and transitive theorem, axiom and opaque dependencies. Impact counts distinct downstream locks. Imported constants stop the traversal and contribute their kernel axioms. Opaque bodies remain hidden. Proof changes leave statement and definition hashes independent of this report.
+ Use `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` for per-module declaration and theorem counts, including modules without theorems.
 
 Generating and verifying theorem locks requires Lean 4.36.0. The parser reads the full binder and type syntax, including `:=` in defaults and `let` expressions. Proof-only edits pass. Unsupported syntax stops verification. If an old lock was truncated, regenerate it on the original approved revision and review the difference. Check changes to referenced definitions and section variables separately.
 

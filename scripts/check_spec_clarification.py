@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from boundary_inputs import natural_samples
+from check_lean_axioms import ENV_AUDIT_LEAN_TEMPLATE, audit_lean_dir
 
 TOOLCHAIN = "leanprover/lean4:v4.36.0"
 RUNNER = """import Lean.Data.Json
@@ -142,13 +143,44 @@ def compare(work, vectors):
     return found
 
 
+# Names are validated identifiers. Only the generated theorem is accepted as
+# evidence. Recompile from the sampled bytes and audit both imported modules.
+PROOF = """import Lean
+import Candidates
+theorem boundedAgreement : ∀ n : Nat, n ≤ CAP →
+    Candidates.TOPICA n = Candidates.TOPICB n := by
+  intro n h
+  unfold Candidates.TOPICA Candidates.TOPICB
+  repeat' first | rfl | split | omega
+"""
+AUDIT = ENV_AUDIT_LEAN_TEMPLATE.format(
+    imports="import Agreement", module_names="`Candidates, `Agreement"
+)
+
+
+def prove_agreement(work, key, cap):
+    script = PROOF.replace("CAP", str(cap)).replace("TOPIC", key)
+    (work / "Agreement.lean").write_text(script, encoding="utf-8")
+    if audit_lean_dir(work, set())["status"] != "PASS":
+        return None
+    try:
+        lean(work, "-o", "Agreement.olean", "Agreement.lean")
+        result = lean(work, "--stdin", stdin=AUDIT)
+    except (ValueError, subprocess.TimeoutExpired):
+        return None
+    if not re.fullmatch(r"ENV_AXIOM_AUDIT_PASS:[1-9][0-9]*", result.strip()):
+        return None
+    return hashlib.sha256(encoded([TOOLCHAIN, script, AUDIT]) +
+                          (work / "Candidates.lean").read_bytes()).hexdigest()
+
+
 def write(path, data):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write(data)
     os.replace(tmp.name, path)
 
 
-def check(root: Path, record=(), emit=False):
+def check(root: Path, record=(), emit=False, prove=False):
     paths = [
         root / f
         for f in ("topics.json", "Candidates.lean", "answers.json", "Resolved.lean")
@@ -220,6 +252,11 @@ def check(root: Path, record=(), emit=False):
                 row["status"], choice = "equal_on_domain", "A"
             else:
                 row["status"] = "inconclusive"
+                if prove:
+                    digest = prove_agreement(work, key, cap)
+                    if digest:
+                        row.update(status="proved_equal", proof_sha256=digest)
+                        choice = "A"
             if choice:
                 row["choice"] = choice
                 bindings.append(
@@ -230,8 +267,10 @@ def check(root: Path, record=(), emit=False):
         ready = len(bindings) == len(rows)
         status = "blocked"
         if ready:
+            proofs = [r["proof_sha256"] for r in rows if "proof_sha256" in r]
+            header = "".join(f"-- Bounded agreement SHA-256 {p}\n" for p in proofs)
             spec = (
-                f"-- Clarification basis SHA-256 {basis}\n"
+                f"{header}-- Clarification basis SHA-256 {basis}\n"
                 "import Candidates\n\nnamespace Resolved\n\n"
                 + "\n\n".join(bindings)
                 + "\n\nend Resolved\n"
@@ -257,9 +296,11 @@ def main():
     parser.add_argument(
         "--emit", action="store_true", help="write Resolved.lean only when settled"
     )
+    parser.add_argument("--prove", action="store_true",
+                        help="try a kernel proof only for inconclusive sampled pairs")
     args = parser.parse_args()
     try:
-        report = check(args.directory, args.record, args.emit)
+        report = check(args.directory, args.record, args.emit, args.prove)
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
         print(f"clarification failed: {exc}", file=sys.stderr)
         return 2

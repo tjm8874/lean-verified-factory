@@ -115,7 +115,11 @@ DIFF_TEST_CMD="cargo test --release" \
 ./scripts/check_all_gates.sh
 ```
 
-Gate 1 でコンパイル済みの定理の型も調べるには `LEAN_ENV_SPEC_AUDIT=1` を追加します。`lake build` が必要です。検査した宣言数・定理数と、定理がないモジュールは `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` で確認できます。
+Gate 1 でコンパイル済みの定理の型と証明項を調べるには `LEAN_ENV_SPEC_AUDIT=1` を追加します。証明項に現れない命題の仮定は失敗扱いです。例外は定理の直前の行に `-- allow-unused-hyp: 理由` と書きます。矛盾からの証明は監査記録に残ります。Lean の起動は1回で、走査時間は証明項の大きさに依存します。仮定を削っても証明が通るかは従来の変異検査で確認します。
+
+信頼できる Lake プロジェクトで `python3 scripts/check_theorem_locks.py spec --locks theorem_locks.json --proof-deps --json` を実行すると、仕様依存、証明項からの直接参照、推移的に使う定理・公理・opaque、各依存先の影響を受けるロック定理、未参照の定理と述語を出力します。外部の定数は依存公理まで記録し、opaque の本体には入りません。証明の依存情報は既存のロックハッシュに含めません。
+
+`lake build` が必要です。検査した宣言数・定理数と、定理がないモジュールは `python3 scripts/check_lean_spec_faithfulness.py spec --env-check --json` で確認できます。
 
 定理ロックの生成と照合には Lean 4.36.0 が必要です。Lean の構文木から引数と命題の全体を読み取るので、命題中の `let` や既定値の `:=` も検査対象です。証明だけの変更は許容します。構文を解析できない場合は照合を中止します。旧版で途中までしか記録されなかったロックは、元の承認版で作り直し、差分を確認してください。対象は宣言に書かれた命題です。参照先の定義やセクション変数の変更は別途検査してください。
 

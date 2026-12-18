@@ -2,13 +2,14 @@
 # One-command 5-Machine-Gate deterministic runner (fail-closed Gate 1).
 # Customize via environment variables so any repository can adopt it cleanly:
 #   SPEC_CLARIFICATION_DIR  (optional) — verify the decision ledger before building
+#   SPEC_CLARIFICATION_PROVE (optional) — try bounded equality proofs for inconclusive topics
 #   TRANSFER_AUDIT_RECEIPT  (optional) — write a fresh dual-mutation receipt for the factory examples
 #   LEAN_COVERAGE_BASELINE  (optional) — enable the ratchet with LEAN_COVERAGE_CONFIG
 #   LEAN_SPEC_DIR            (default: spec) — Gate 1: Lean 4 lexical + env collectAxioms + `lake build`
 #   ALLOW_SKIP_GATE1         (default: 0)    — MUST be explicitly set to 1 to skip missing spec/lake
 #   LEAN_ENV_AXIOM_AUDIT     (default: 1)    — Run environment-level `collectAxioms` when lake builds
 #   LEAN_SPEC_FAITHFULNESS   (default: 1)    — Run Guard-Aware Junk-Value & Vacuity Linter on spec dir
-#   LEAN_ENV_SPEC_AUDIT      (default: 0)    — Also inspect compiled theorem types (requires a build)
+#   LEAN_ENV_SPEC_AUDIT      (default: 0)    — Inspect compiled theorem types and proofs (requires a build)
 #   LEAN_SPEC_MUTATION       (default: 0)    — Try deleting explicit guard premises
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
@@ -32,7 +33,9 @@ LEAN_SPEC_FAITHFULNESS="${LEAN_SPEC_FAITHFULNESS:-1}"
 HYGIENE_ROOT="${HYGIENE_ROOT:-.}"
 
 if [ -n "${SPEC_CLARIFICATION_DIR:-}" ]; then
-  python3 "$SCRIPT_DIR/check_spec_clarification.py" "$SPEC_CLARIFICATION_DIR"
+  CLARIFY_ARGS=("$SPEC_CLARIFICATION_DIR")
+  if [ "${SPEC_CLARIFICATION_PROVE:-0}" = "1" ]; then CLARIFY_ARGS+=(--prove); fi
+  python3 "$SCRIPT_DIR/check_spec_clarification.py" "${CLARIFY_ARGS[@]}"
   unset SPEC_CLARIFICATION_DIR
 fi
 

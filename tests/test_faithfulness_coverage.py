@@ -203,8 +203,9 @@ class CoverageTests(unittest.TestCase):
             [{"theorem": "impossible", "detail": "direct_False_binder"}],
         )
         self.assertEqual(bad["modules_without_theorems"], ["DataOnly"])
-        good = spec.run_env_junk_scan(self.root, ["Study"])
-        self.assertEqual((good["status"], good["theorems_checked"]), ("PASS", 2), good)
+        study = spec.run_env_junk_scan(self.root, ["Study"])
+        self.assertEqual((study["status"], study["theorems_checked"]), ("FAIL", 2), study)
+        self.assertEqual([h["binder"] for h in study["env_unused_hypotheses"]], ["_h"])
         (self.root / "Bad.lean").write_text("def corrected : Bool := true\n")
         self.generate()
         audit = self.cli(
