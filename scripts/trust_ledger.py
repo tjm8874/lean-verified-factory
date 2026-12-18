@@ -86,8 +86,9 @@ _CALL = re.compile(
 _OPAQUE = re.compile(r"[\])]\s*\(|\b(?:unsafe|extern)\b|!\s*[\[{]|>\s*>\s*\(")
 
 
-_RUST_PARAM = re.compile(r"\b(\w+)\s*:(?!:)")
-_RUST_BIND = re.compile(r"\blet\s+(?:mut\s+)?(\w+)\b")
+# Over-approximate names across scopes, including nested slice, tuple and
+# struct patterns. Never take the initializer as part of the binding.
+_RUST_BIND = re.compile(r"\blet\s+([^=;]+)|\bfor\s+([^;=]+?)\s+in\b")
 _CUDA_BIND = re.compile(r"(?:\*\s*(\w+)\s*\)|\b\w+\s+(\w+)\s*=)")
 _WORD = re.compile(r"\w+")
 
@@ -102,9 +103,17 @@ def lexical_calls(lang: str, signature: str, body: str) -> list[tuple[str, str]]
     if "(" not in body:
         return calls
     if lang == "rust":
-        shadow = set(_RUST_PARAM.findall(signature))
-        if "let" in body:
-            shadow.update(_RUST_BIND.findall(body))
+        params = signature.partition("(")[2].rpartition(")")[0]
+        shadow = set(_WORD.findall(params))
+        for left, loop in _RUST_BIND.findall(body):
+            shadow.update(_WORD.findall(left or loop))
+        # Include destructuring in match arms and closure arguments. The
+        # lexical approximation can over-report other names in the arm.
+        if "=>" in body:
+            for arm in body.split("=>")[:-1]:
+                shadow.update(_WORD.findall(arm.rsplit(";", 1)[-1]))
+        for args in re.findall(r"(?<!\|)\|([^|]+)\|(?!\|)", body):
+            shadow.update(_WORD.findall(args))
     else:
         shadow = set(_WORD.findall(signature.partition("(")[2]))
         shadow.update(a or b for a, b in _CUDA_BIND.findall(body))

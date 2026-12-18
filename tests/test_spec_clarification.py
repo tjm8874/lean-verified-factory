@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,3 +114,39 @@ class Clarification(unittest.TestCase):
         (self.root / "Candidates.lean").write_text("def bad : Nat := false\n")
         with self.assertRaises(ValueError):
             gate.check(self.root, emit=True)
+
+    def test_bounded_proof_requires_the_whole_result_and_no_stale_answer(self):
+        self.target.unlink()
+        self.ledger.unlink()
+        manifest = self.root / "topics.json"
+        plan = json.loads(manifest.read_bytes())
+        plan["topics"] = [dict(plan["topics"][2], maximum=1000000)]
+        manifest.write_bytes(gate.encoded(plan))
+        candidates = self.root / "Candidates.lean"
+        original = candidates.read_text()
+        pending = self.cli(1, "--emit")["topics"][0]
+        self.assertEqual((pending["tested"], pending["status"]), (322, "inconclusive"))
+        self.assertFalse(self.target.exists())
+        with patch.object(gate, "lean", side_effect=subprocess.TimeoutExpired("lean", 45)):
+            self.assertIsNone(gate.prove_agreement(self.root, "retry", 1000000))
+        self.assertFalse(self.target.exists())
+        (self.root / "Agreement.lean").unlink()
+        proof = self.cli(0, "--emit", "--prove")
+        self.assertEqual(proof, self.cli(0, "--prove"))
+        row = proof["topics"][0]
+        self.assertEqual((row["status"], row["choice"], row["exhaustive"]), ("proved_equal", "A", False))
+        self.assertIn(row["proof_sha256"], self.target.read_text())
+        self.target.unlink()
+        self.ledger.write_text('{"retry": {}}')
+        self.assertEqual(self.cli(1, "--prove", "--emit")["topics"][0]["status"], "stale")
+        self.ledger.unlink()
+        candidates.write_text(original + "\naxiom unapproved : True\n")
+        self.assertEqual(self.cli(1, "--prove", "--emit")["topics"][0]["status"], "inconclusive")
+        candidates.write_text(original.replace("some (if n < 3", "if n = 500000 then none else some (if n < 3"))
+        for args in ((), ("--prove",)):
+            self.assertEqual(self.cli(1, "--emit", *args)["topics"][0], pending)
+        plan["topics"][0]["boundaries"].append(500000)
+        manifest.write_bytes(gate.encoded(plan))
+        row = self.cli(1, "--prove", "--emit")["topics"][0]
+        self.assertEqual((row["status"], row["input"], row["A"], row["B"]), ("pending", 500000, "stop", None))
+        self.assertFalse(self.target.exists())

@@ -12,20 +12,29 @@ private partial def lockExpr : Expr → Json
   | .mdata _ e => lockExpr e
   | e => .arr #["atom", toJson (reprStr e)]
 
-private def lockGraph (mods : Array Name) (targets : Array (String × Name)) : MetaM Unit := do
+private def ownedNames (mods : Array Name) : MetaM NameSet := do
   let env ← getEnv
   let mut owned : NameSet := {}
   for mod in mods do
     let some idx := env.getModuleIdx? mod | throwError "missing module {mod}"
     for n in env.header.moduleData[idx.toNat]!.constNames do
       owned := owned.insert n
+  return owned
+
+private def resolveTarget (env : Environment) (mod : Name) (label : String) : MetaM Name := do
+  let some idx := env.getModuleIdx? mod | throwError "missing module {mod}"
+  let hits := env.header.moduleData[idx.toNat]!.constNames.filter fun n =>
+    (n.toString == label || n.toString.endsWith ("." ++ label)) &&
+    (env.find? n).any (fun c => c.isTheorem)
+  unless hits.size == 1 do throwError "ambiguous or missing theorem {label}"
+  return hits[0]!
+
+private def lockGraph (mods : Array Name) (targets : Array (String × Name)) : MetaM Unit := do
+  let env ← getEnv
+  let owned ← ownedNames mods
   for (label, mod) in targets do
-    let some idx := env.getModuleIdx? mod | throwError "missing module {mod}"
-    let hits := env.header.moduleData[idx.toNat]!.constNames.filter fun n =>
-      (n.toString == label || n.toString.endsWith ("." ++ label)) &&
-      (env.find? n).any (fun c => c.isTheorem)
-    unless hits.size == 1 do throwError "ambiguous or missing theorem {label}"
-    let mut todo := hits
+    let target ← resolveTarget env mod label
+    let mut todo := #[target]
     let mut seen : NameSet := {}
     while !todo.isEmpty do
       let n := todo.back!
@@ -52,3 +61,45 @@ private def lockGraph (mods : Array Name) (targets : Array (String × Name)) : M
         | _ => throwError "unsupported local dependency {n}"
       IO.println ("LOCK_ROW " ++ (Json.arr #[toJson label, toJson n.toString,
         lockExpr c.type, payload]).compress)
+
+-- Separate output channel. These edges must never enter LOCK_ROW.
+private def depKind : ConstantInfo → String
+  | .thmInfo _ => "theorem"
+  | .axiomInfo _ => "axiom"
+  | .opaqueInfo _ => "opaque"
+  | .defnInfo _ => "definition"
+  | _ => "other"
+
+private def proofGraph (mods : Array Name) (targets : Array (String × Name)) : MetaM Unit := do
+  let env ← getEnv
+  let mut count := 0
+  let mut external : NameSet := {}
+  let owned ← ownedNames mods
+  for (label, mod) in targets do
+    let target ← resolveTarget env mod label
+    IO.println ("DEP_ROOT " ++ (toJson (label, target.toString)).compress)
+  for n in owned do
+    let some c := env.find? n | throwError "missing dependency {n}"
+    let spec := c.type.getUsedConstants
+    let body := match c with
+      | .thmInfo t => t.value.getUsedConstants
+      | .defnInfo d => d.value.getUsedConstants
+      | _ => #[]
+    let predicate ← Meta.forallTelescope c.type fun _ result => pure result.isProp
+    for dep in spec ++ body do
+      if !owned.contains dep then external := external.insert dep
+    let symbol := !n.isInternal && (c.isTheorem || predicate)
+    -- Opaque bodies are a boundary, but still carry kernel axiom obligations.
+    let axioms ← if depKind c == "opaque" then collectAxioms n else pure #[]
+    IO.println ("DEP_NODE " ++ (Json.arr #[toJson n.toString, toJson (depKind c),
+      toJson symbol, toJson (spec.map Name.toString), toJson (body.map Name.toString),
+      toJson (axioms.map Name.toString)]).compress)
+    count := count + 1
+  -- Imported declarations are frontier nodes. Include their kernel axiom
+  -- requirements without expanding the entire standard library.
+  for n in external do
+    let some c := env.find? n | throwError "missing import {n}"
+    let axs ← collectAxioms n
+    IO.println ("DEP_IMPORT " ++ (Json.arr #[toJson n.toString, toJson (depKind c),
+      toJson (axs.map Name.toString)]).compress)
+  IO.println s!"DEP_DONE {count}"
