@@ -1,0 +1,85 @@
+// Independent Nat quota control and adapter for the actual emitted Go policy.
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"math/big"
+	"os"
+	"strconv"
+	"strings"
+
+	"example.org/roundtrip/policy"
+)
+
+func quota(used, requested, limit *big.Int) bool {
+	return new(big.Int).Add(used, requested).Cmp(limit) <= 0
+}
+
+func natural(s string) (*big.Int, bool) {
+	if s == "" || strings.Trim(s, "0123456789") != "" {
+		return nil, false
+	}
+	return new(big.Int).SetString(s, 10)
+}
+
+func quotaCase(mode string, a, b, c *big.Int) bool {
+	switch mode {
+	case "limit10":
+		return quota(a, b, big.NewInt(10))
+	case "strict":
+		return new(big.Int).Add(a, b).Cmp(c) < 0
+	case "swap":
+		return quota(a, c, b)
+	default:
+		return quota(a, b, c)
+	}
+}
+
+func main() {
+	domain, mode := os.Args[1], os.Args[2]
+	add, fits, remaining := policy.Add, policy.Fits, policy.Remaining
+	switch mode {
+	case "subtract":
+		add = policy.MutantAdd
+	case "strict":
+		fits = policy.MutantFits
+	case "wrap":
+		remaining = policy.MutantRemaining
+	}
+	input := bufio.NewScanner(os.Stdin)
+	for input.Scan() {
+		fields := strings.Split(input.Text(), " ")
+		if domain == "quota" {
+			if len(fields) == 3 {
+				a, okA := natural(fields[0])
+				b, okB := natural(fields[1])
+				c, okC := natural(fields[2])
+				if okA && okB && okC {
+					if quotaCase(mode, a, b, c) {
+						fmt.Println("allow")
+					} else {
+						fmt.Println("deny")
+					}
+					continue
+				}
+			}
+			fmt.Fprintln(os.Stderr, "usage: quota USED REQUEST LIMIT")
+			os.Exit(2)
+		}
+		if len(fields) == 2 {
+			a, errA := strconv.ParseUint(fields[0], 10, 32)
+			b, errB := strconv.ParseUint(fields[1], 10, 32)
+			if errA == nil && errB == nil {
+				x, y := uint32(a), uint32(b)
+				fmt.Println(add(x, y), fits(x, y), remaining(x, y))
+				continue
+			}
+		}
+		fmt.Fprintln(os.Stderr, "expected two UInt32 values")
+		os.Exit(2)
+	}
+	if err := input.Err(); err != nil {
+		panic(err)
+	}
+}
