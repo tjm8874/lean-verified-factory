@@ -1,0 +1,30 @@
+{
+  "schema": "factory.cycle-requirements.v1",
+  "maximum": 32,
+  "targets": [
+    {
+      "requirement": "W1. Admit 3 through 8 inclusive except 6.",
+      "module": "Spec",
+      "name": "Window.admits",
+      "kind": "definition",
+      "guards": [],
+      "result": ["and", ["and", ["le", 3, "$0"], ["lt", "$0", 9]], ["ne", "$0", 6]]
+    },
+    {
+      "requirement": "W2. Preview is open at 14 or when the next count is below 5.",
+      "module": "Spec",
+      "name": "Window.preview",
+      "kind": "definition",
+      "guards": [],
+      "result": ["if", ["or", ["eq", "$0", 14], ["lt", ["add", "$0", 1], 5]], ["some", "open"], null]
+    },
+    {
+      "requirement": "W3. Within the admission bounds and excluding 6, the next count is at most 9 and the current count is not 6.",
+      "module": "Spec",
+      "name": "Window.upper",
+      "kind": "theorem",
+      "guards": [["and", ["le", 3, "$0"], ["lt", "$0", 9]], ["ne", "$0", 6]],
+      "result": ["and", ["le", ["add", "$0", 1], 9], ["not", ["eq", "$0", 6]]]
+    }
+  ]
+}

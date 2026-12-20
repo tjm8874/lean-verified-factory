@@ -175,4 +175,6 @@ python3 -m unittest discover -s tests -v
 
 - Before Gate 1, set `SPEC_CLARIFICATION_DIR=examples/spec-clarification` to [compare candidate rules](examples/spec-clarification/README.md). Missing or stale decisions stop the build.
 - At Gate 2, inspect the [call graph and trust ledger](docs/TRUST_LEDGER.md). Set `LEAN_COVERAGE_BASELINE` with `LEAN_COVERAGE_CONFIG` to check for regressions.
+- Set `SPEC_GRADING_LEDGER=examples/spec-grading/cases.json` to [audit past grading decisions](examples/spec-grading/README.md). Add `SPEC_GRADING_CLARIFICATION_DIR=examples/spec-clarification` to replay trusted Lean inputs. A successful audit checks the records. A reviewer still decides whether to change the reference.
+- To [check requirements against compiled Lean clauses](docs/CYCLE_CONSISTENCY.md), set `CYCLE_REQUIREMENTS` to a reviewed requirements file, `CYCLE_REQUIREMENTS_SHA256` to its independently pinned digest and `CLAUSE_INVENTORY` to a fresh output path. Use the matching `LEAN_SPEC_DIR`.
 - At Gate 3, set `TRANSFER_AUDIT_RECEIPT=transfer.json` to [compare the compiled Lean and Go examples](docs/TRANSFER_AUDIT.md) and check that the audit catches changes on either side.

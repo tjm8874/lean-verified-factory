@@ -3,6 +3,9 @@
 # Customize via environment variables so any repository can adopt it cleanly:
 #   SPEC_CLARIFICATION_DIR  (optional) — verify the decision ledger before building
 #   SPEC_CLARIFICATION_PROVE (optional) — try bounded equality proofs for inconclusive topics
+#   SPEC_GRADING_LEDGER (optional) — audit historical grading decisions
+#   SPEC_GRADING_CLARIFICATION_DIR (optional) — replay trusted Lean clarification cases
+#   CYCLE_REQUIREMENTS, CYCLE_REQUIREMENTS_SHA256, CLAUSE_INVENTORY (optional together)
 #   TRANSFER_AUDIT_RECEIPT  (optional) — write a fresh dual-mutation receipt for the factory examples
 #   LEAN_COVERAGE_BASELINE  (optional) — enable the ratchet with LEAN_COVERAGE_CONFIG
 #   LEAN_SPEC_DIR            (default: spec) — Gate 1: Lean 4 lexical + env collectAxioms + `lake build`
@@ -37,6 +40,15 @@ if [ -n "${SPEC_CLARIFICATION_DIR:-}" ]; then
   if [ "${SPEC_CLARIFICATION_PROVE:-0}" = "1" ]; then CLARIFY_ARGS+=(--prove); fi
   python3 "$SCRIPT_DIR/check_spec_clarification.py" "${CLARIFY_ARGS[@]}"
   unset SPEC_CLARIFICATION_DIR
+fi
+
+if [ -n "${SPEC_GRADING_LEDGER+x}${SPEC_GRADING_CLARIFICATION_DIR+x}" ]; then
+  GRADING_ARGS=("${SPEC_GRADING_LEDGER:?missing SPEC_GRADING_LEDGER}")
+  if [ -n "${SPEC_GRADING_CLARIFICATION_DIR+x}" ]; then
+    GRADING_ARGS+=(--clarification-dir "${SPEC_GRADING_CLARIFICATION_DIR:?empty clarification directory}")
+  fi
+  python3 "$SCRIPT_DIR/check_spec_grading.py" "${GRADING_ARGS[@]}"
+  unset SPEC_GRADING_LEDGER SPEC_GRADING_CLARIFICATION_DIR
 fi
 
 echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
@@ -88,6 +100,14 @@ elif [ "$ALLOW_SKIP_GATE1" = "1" ]; then
 else
   echo "FAIL: Gate 1 is fail-closed — '$LEAN_SPEC_DIR' not found. Set ALLOW_SKIP_GATE1=1 to opt out explicitly." >&2
   exit 1
+fi
+
+if [ -n "${CYCLE_REQUIREMENTS+x}${CYCLE_REQUIREMENTS_SHA256+x}${CLAUSE_INVENTORY+x}" ]; then
+  python3 "$SCRIPT_DIR/check_cycle_consistency.py" "$LEAN_SPEC_DIR" \
+    --requirements "${CYCLE_REQUIREMENTS:?missing CYCLE_REQUIREMENTS}" \
+    --requirements-sha256 "${CYCLE_REQUIREMENTS_SHA256:?missing CYCLE_REQUIREMENTS_SHA256}" \
+    --out "${CLAUSE_INVENTORY:?missing CLAUSE_INVENTORY}"
+  unset CYCLE_REQUIREMENTS CYCLE_REQUIREMENTS_SHA256 CLAUSE_INVENTORY
 fi
 
 echo "=== [Gate 2] Static Analysis & Immutable Core ==="

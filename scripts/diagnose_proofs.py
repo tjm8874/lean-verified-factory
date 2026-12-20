@@ -3,13 +3,16 @@
 
 import argparse
 import json
+import os
+import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 from proof_boundary import checked_changes
-from proof_diagnostics import diagnose
-from requirement_data import encoded, pinned_json, require, write_new
+from proof_diagnostics import IDENT, diagnose
+from requirement_data import digest, encoded, pinned_json, require, write_new
 
 LABELS = {
     "source_not_found_or_unparseable": "対応するファイルまたは構文木を取得できません。",
@@ -49,6 +52,12 @@ def markdown(report):
             value = row.get(key)
             if value is not None:
                 details += [f"【{title}】", str(value)]
+        for anchor in row.get("anchors", []):
+            details += [
+                "【結論の構造が一致する補題・前提の確認が必要】",
+                anchor["name"],
+                json.dumps(anchor["guards"], ensure_ascii=False),
+            ]
         if row.get("witness"):
             details += [
                 "【比較した入力と判定】",
@@ -74,6 +83,64 @@ def markdown(report):
     return "\n".join(lines)
 
 
+def attach_anchors(report, inventory):
+    require(
+        inventory["schema"] == "factory.clause-inventory.v1"
+        and inventory["passed"] is True,
+        "expected verified inventory",
+    )
+    candidates = {}
+    for t in inventory["targets"]:
+        file = t["module"].replace(".", "/") + ".lean"
+        if (
+            t["kind"] == "theorem"
+            and t["status"] == "PASS"
+            and report["sources"].get(file) == t["source_sha256"]
+        ):
+            key = digest(encoded(t["result"]))
+            candidates.setdefault(key, []).append(
+                {"name": t["name"], "guards": t["guards"], "fingerprint": key}
+            )
+    goals, findings = [], []
+    for row in report["findings"]:
+        goal = row.get("goal") or ""
+        if not candidates or not row.get("declaration") or not goal or "\n" in goal:
+            continue
+        # Do not pass a log fragment to an elaborator or infer types for unknown names.
+        context = re.findall(rf"(?m)^((?:{IDENT} )+): Nat$", row["evidence"])
+        names = set(" ".join(context).split()).intersection(re.findall(IDENT, goal))
+        if len(names) == 1 and len(goal) <= 1024:
+            goals.append([names.pop(), goal])
+            findings.append(row)
+    if not goals:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "goals.json"
+        write_new(path, encoded(goals))
+        env = dict(os.environ, FACTORY_GOAL_INPUT=str(path))
+        env.pop("LEAN_PATH", None)
+        helper = Path(__file__).resolve().with_name("clause_inventory.lean")
+        proc = subprocess.run(
+            ["lean", "--stdin"],
+            cwd=tmp,
+            env=env,
+            timeout=120,
+            check=False,
+            capture_output=True,
+            text=True,
+            input=helper.read_text() + "\n#eval ClauseAudit.goals\n",
+        )
+    require(proc.returncode == 0, "goal parser failed")
+    for row, shape in zip(findings, json.loads(proc.stdout), strict=True):
+        if shape is not None:
+            matches = candidates.get(digest(encoded(shape)), [])
+            row["anchors"] = [
+                a
+                for a in matches
+                if a["name"].split(".")[-1] != row["declaration"].split(".")[-1]
+            ]
+
+
 def analyze(args):
     require((args.locks is None) == (args.locks_sha256 is None), "incomplete lock pin")
     require(
@@ -84,6 +151,15 @@ def analyze(args):
     locks = pinned_json(args.locks, args.locks_sha256) if args.locks else None
     report = diagnose(args.root, args.log.read_bytes().decode(), args.exit_code, locks)
     report["locks_sha256"] = args.locks_sha256
+    require(
+        (args.clause_inventory is None) == (args.clause_inventory_sha256 is None),
+        "incomplete clause inventory pin",
+    )
+    if args.clause_inventory:
+        attach_anchors(
+            report, pinned_json(args.clause_inventory, args.clause_inventory_sha256)
+        )
+        report["clause_inventory_sha256"] = args.clause_inventory_sha256
     if args.delta:
         changes = checked_changes(
             args.delta,
@@ -133,6 +209,10 @@ def main():
     p.add_argument(
         "--locks", type=Path, help="approved theorem_locks.v1 file with file paths"
     )
+    p.add_argument(
+        "--clause-inventory", type=Path, help="fresh report from a trusted cycle audit"
+    )
+    p.add_argument("--clause-inventory-sha256", help="independent digest of the report")
     p.add_argument("--locks-sha256", help="independent digest of the approved locks")
     p.add_argument(
         "--delta",
@@ -148,6 +228,7 @@ def main():
     try:
         report = analyze(args)
     except (
+        subprocess.TimeoutExpired,
         OSError,
         ValueError,
         KeyError,
