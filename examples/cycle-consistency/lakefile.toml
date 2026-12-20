@@ -1,0 +1,4 @@
+name = "CycleExample"
+defaultTargets = ["Spec"]
+[[lean_lib]]
+name = "Spec"
