@@ -178,3 +178,9 @@ python3 -m unittest discover -s tests -v
 - Set `SPEC_GRADING_LEDGER=examples/spec-grading/cases.json` to [audit past grading decisions](examples/spec-grading/README.md). Add `SPEC_GRADING_CLARIFICATION_DIR=examples/spec-clarification` to replay trusted Lean inputs. A successful audit checks the records. A reviewer still decides whether to change the reference.
 - To [check requirements against compiled Lean clauses](docs/CYCLE_CONSISTENCY.md), set `CYCLE_REQUIREMENTS` to a reviewed requirements file, `CYCLE_REQUIREMENTS_SHA256` to its independently pinned digest and `CLAUSE_INVENTORY` to a fresh output path. Use the matching `LEAN_SPEC_DIR`.
 - At Gate 3, set `TRANSFER_AUDIT_RECEIPT=transfer.json` to [compare the compiled Lean and Go examples](docs/TRANSFER_AUDIT.md) and check that the audit catches changes on either side.
+
+### Reviewing changes to Lean specifications
+
+- [Joint plans](docs/JOINT_PLAN.md) connect API obligations to compiled proofs and compare the premises they use. Set `JOINT_PLAN`, `JOINT_PLAN_SHA256` and `JOINT_PLAN_REPORT` together for Gate 2.
+- [Theorem review](docs/THEOREM_REVIEW.md) tracks dependencies and proof cost. Supply `THEOREM_REVIEW_FILE` and its trusted `THEOREM_REVIEW_SHA256` together. Keep both digests outside the candidate checkout.
+- Run `python3 scripts/check_quota_reuse.py` to check the public quota example against three equivalent implementations and a counterexample with fixed proofs.

@@ -58,6 +58,11 @@ def markdown(report):
                 anchor["name"],
                 json.dumps(anchor["guards"], ensure_ascii=False),
             ]
+        for lemma in row.get("premise_candidates", []):
+            details += [
+                "【前提候補・適用可能性は未確認】",
+                json.dumps(lemma, ensure_ascii=False, sort_keys=True),
+            ]
         if row.get("witness"):
             details += [
                 "【比較した入力と判定】",
@@ -141,6 +146,23 @@ def attach_anchors(report, inventory):
             ]
 
 
+def attach_premises(report, evidence):
+    require(
+        evidence["schema"] == "factory.joint-audit.v1" and evidence["passed"] is True,
+        "expected verified joint plan",
+    )
+    proofs = evidence["inventory"]["theorems"]
+    by_statement = {
+        (p["file"], p["label"], p["statement_sha256"]): p
+        for p in proofs.values()
+    }
+    for row in report["findings"]:
+        # The target proof can be broken. Only attach advice for the same statement.
+        key = (row.get("file"), row.get("declaration"), row.get("statement_sha256"))
+        if key in by_statement:
+            row["premise_candidates"] = by_statement[key]["candidates"]
+
+
 def analyze(args):
     require((args.locks is None) == (args.locks_sha256 is None), "incomplete lock pin")
     require(
@@ -155,6 +177,15 @@ def analyze(args):
         (args.clause_inventory is None) == (args.clause_inventory_sha256 is None),
         "incomplete clause inventory pin",
     )
+    require(
+        (args.joint_report is None) == (args.joint_report_sha256 is None),
+        "incomplete joint plan evidence",
+    )
+    if args.joint_report:
+        attach_premises(
+            report, pinned_json(args.joint_report, args.joint_report_sha256)
+        )
+        report["joint_report_sha256"] = args.joint_report_sha256
     if args.clause_inventory:
         attach_anchors(
             report, pinned_json(args.clause_inventory, args.clause_inventory_sha256)
@@ -212,6 +243,8 @@ def main():
     p.add_argument(
         "--clause-inventory", type=Path, help="fresh report from a trusted cycle audit"
     )
+    p.add_argument("--joint-report", type=Path, help="trusted compiled joint plan report")
+    p.add_argument("--joint-report-sha256", help="independent digest of that report")
     p.add_argument("--clause-inventory-sha256", help="independent digest of the report")
     p.add_argument("--locks-sha256", help="independent digest of the approved locks")
     p.add_argument(

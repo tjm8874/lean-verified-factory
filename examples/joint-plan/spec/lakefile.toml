@@ -1,0 +1,4 @@
+name = "JointPlan"
+defaultTargets = ["Billing"]
+[[lean_lib]]
+name = "Billing"
