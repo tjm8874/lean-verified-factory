@@ -5,7 +5,7 @@ namespace Quota
 
 theorem fits_iff (used request limit : Nat) :
     fits used request limit = true ↔ used + request ≤ limit := by
-  simp [fits]
+  simp only [fits, decide_eq_true_eq] <;> omega
 
 theorem boundary (used request : Nat) :
     fits used request (used + request) = true :=

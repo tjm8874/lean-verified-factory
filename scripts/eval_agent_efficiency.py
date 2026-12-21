@@ -116,13 +116,56 @@ def analyze_transcript(path: Path) -> dict:
     }
 
 
+def joint_study(path, plan_path, pin):
+    """Validate the extra measurements without relaxing the paired trial protocol."""
+    from repair_metrics import ARMS, analyze, valid_hash
+    from requirement_data import decode, pinned_json, require
+
+    plan = pinned_json(plan_path, pin)
+    by_task = {t["id"]: t["joint_plan_sha256"] for t in plan["tasks"]}
+    require(all(valid_hash(x) for x in by_task.values()), "invalid joint plan pin")
+    counters = {arm: {"tokens": 0, "edits": 0} for arm in ARMS}
+    events = []
+    adherent = 0
+    with path.open("rb") as stream:
+        for line in stream:
+            event = decode(line)
+            if event["type"] == "REPAIR_ATTEMPT":
+                arm = event["arm"]
+                expected = by_task[event["task"]] if arm == "diagnosed" else None
+                require(event.pop("joint_plan_sha256") == expected, "wrong treatment")
+                for metric in ("tokens", "edits"):
+                    value = event.pop(metric)
+                    require(type(value) is int and value >= 0, "invalid measurement")
+                    counters[arm][metric] += value
+                ok = event.pop("plan_adherent")
+                if arm == "diagnosed":
+                    require(type(ok) is bool, "missing audit outcome")
+                    adherent += int(ok)
+                    require(ok or not event["passed"], "success despite plan drift")
+                else:
+                    require(ok is None, "control must not use the plan")
+            events.append(event)
+    result = analyze(plan, pin, events)
+    for arm, row in result["arms"].items():
+        row.update(counters[arm])
+        row["edit_density"] = row["edits"] / row["turns"]
+    planned = result["arms"]["diagnosed"]
+    planned["plan_adherence"] = adherent / planned["turns"]
+    result["turns_saved"] = result["arms"]["control"]["turns"] - planned["turns"]
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate agent efficiency from transcript.jsonl.")
     parser.add_argument("transcript", help="Path to transcript.jsonl")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--repair-plan", type=Path, help="Use strict paired repair events")
     parser.add_argument("--repair-plan-sha256", help="Independent SHA-256 of the preregistered plan")
+    parser.add_argument("--joint-study", action="store_true", help="Measure planned and control repair trials")
     args = parser.parse_args()
+    if args.joint_study and not args.repair_plan:
+        parser.error("--joint-study requires --repair-plan")
 
     if args.repair_plan is not None or args.repair_plan_sha256 is not None:
         from repair_metrics import evaluate
@@ -130,7 +173,8 @@ def main() -> int:
         if not args.repair_plan or not args.repair_plan_sha256:
             parser.error("supply both the repair plan and its independently fixed SHA-256")
         try:
-            result = evaluate(Path(args.transcript), args.repair_plan, args.repair_plan_sha256)
+            grade = joint_study if args.joint_study else evaluate
+            result = grade(Path(args.transcript), args.repair_plan, args.repair_plan_sha256)
         except (KeyError, OSError, TypeError, ValueError, RecursionError):
             print("Invalid, incomplete or unpinned repair study", file=sys.stderr)
             return 2

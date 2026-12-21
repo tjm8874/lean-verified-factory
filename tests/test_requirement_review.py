@@ -299,6 +299,31 @@ class SignedReviewTests(unittest.TestCase):
             sample()["cases"][0]["requirement"].encode(), result.stdout + result.stderr
         )
 
+    def test_attach_pinned_theorem_review_after_signatures(self):
+        spec = {"target": "Ledger.same", "nodes": {"Ledger.same": "example"}}
+        pin = digest(encoded(spec))
+        review = {
+            "schema_version": "theorem_review.v1",
+            "build": "pass",
+            "max_cost_percent": 150,
+            "locks": {"same": {
+                "spec": spec, "fingerprint": pin, "questions": {"fingerprint": pin},
+                "proof_tokens": 3, "elab_heartbeats": 1234,
+            }},
+        }
+        path = self.work / "locks.json"
+        path.write_bytes(encoded(review))
+        cmd = [
+            "score", *self.base, *self.read, *self.judged,
+            "--theorem-review", path, "--theorem-review-sha256", digest(path.read_bytes()),
+            "--out", self.work / "result.json",
+        ]
+        args = cli.parser().parse_args(list(map(str, cmd)))
+        self.assertEqual(cli.execute(args)["evidence"]["fingerprints"], {"same": pin})
+        path.write_bytes(encoded(review) + b" ")
+        with self.assertRaises(ValueError):
+            cli.execute(args)
+
     def test_signatures_privacy_and_late_change(self):
         self.assertEqual(self.summary["pending"], 1)
         self.assertEqual(self.summary["correct"], 2)

@@ -5,6 +5,12 @@ import Lean
 namespace ClauseAudit
 open Lean Meta
 
+-- Compare the partially applied operator before dropping its instance. Checking
+-- only sampled applications could miss differences outside the probe range.
+private def standardNat (actual canonical : Expr) : MetaM Unit := do
+  let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) actual canonical
+    | throwError "nonstandard Nat operation or literal: {actual}"
+
 private partial def tree (x raw : Expr) : MetaM Json := do
   let e := raw.consumeMData
   if e == x then return "$0"
@@ -14,7 +20,9 @@ private partial def tree (x raw : Expr) : MetaM Json := do
   let head := e.getAppFn.constName?.getD .anonymous
   if head == `Decidable.decide then return ← tree x args[0]!
   if head == `OfNat.ofNat && args[0]!.isConstOf `Nat then
-    if let .lit (.natVal n) := args[1]! then return toJson n
+    if let .lit (.natVal n) := args[1]! then
+      standardNat e (mkRawNatLit n)
+      return toJson n
   if head == `Option.none then return Json.null
   if head == `Option.some then
     if let .lit (.strVal s) := args.back! then return .arr #["some", toJson s]
@@ -31,6 +39,13 @@ private partial def tree (x raw : Expr) : MetaM Json := do
     unless op == "and" || op == "or" do
       unless (← inferType a).isConstOf `Nat && (← inferType b).isConstOf `Nat do
         throwError "expected Nat operands"
+      let fn := e.appFn!.appFn!
+      if head == `LT.lt then standardNat fn (mkConst `Nat.lt)
+      if head == `LE.le then standardNat fn (mkConst `Nat.le)
+      if head == `HAdd.hAdd then standardNat fn (mkConst `Nat.add)
+      if head == `BEq.beq || head == `bne then
+        let eq := mkApp2 (mkConst `BEq.beq [.zero]) (mkConst `Nat) args[1]!
+        standardNat eq (mkConst `Nat.beq)
     return .arr #[toJson op, ← tree x a, ← tree x b]
   throwError "unsupported expression: {e}"
 

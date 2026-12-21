@@ -45,6 +45,8 @@ def parser():
     for value in ("machine", "prior"):
         report.add_argument("--" + value, type=Path)
         report.add_argument("--" + value + "-sha256")
+    report.add_argument("--theorem-review", type=Path)
+    report.add_argument("--theorem-review-sha256")
     return p
 
 
@@ -87,6 +89,11 @@ def execute(a):
         "machine_sha256": a.machine_sha256,
         "prior_sha256": a.prior_sha256,
     }
+    review = optional(a.theorem_review, a.theorem_review_sha256)
+    if a.theorem_review is not None:
+        from theorem_review import review_index
+        report["evidence"]["theorem_review_sha256"] = a.theorem_review_sha256
+        report["evidence"]["fingerprints"] = review_index(review)
     return report
 
 

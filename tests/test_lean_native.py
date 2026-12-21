@@ -247,7 +247,9 @@ class CompiledTests(Project):
         policy = self.project / "Quota/Policy.lean"
         policy.write_text(
             "import Example\n"
-            + policy.read_text().replace("simp [fits]", "exact False.elim unsupported")
+            + policy.read_text().replace(
+                "simp only [fits, decide_eq_true_eq] <;> omega", "exact False.elim unsupported"
+            )
         )
         self.reject("unapproved axiom unsupported")
 

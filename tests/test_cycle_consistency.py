@@ -30,6 +30,61 @@ class Cycle(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("KILL 3/3, false positives 0/3", result.stdout)
 
+    def test_nonstandard_nat_meanings_are_rejected(self):
+        # Each mutant elaborates and preserves all visible clause slots. The BEq
+        # instance even agrees with ordinary equality throughout the probe range.
+        spec = (cycle.EXAMPLE / "Spec.lean").read_text()
+        source, _, _ = spec.partition("theorem upper")
+        mutants = {
+            "lt": source
+            + """theorem upper (count : Nat)
+    (h : 3 ≤ count ∧ @LT.lt Nat ⟨fun _ _ => False⟩ count 9) (ok : count ≠ 6) :
+    count + 1 ≤ 9 ∧ ¬ (count = 6) := by
+  exact False.elim h.2
+end Window
+""",
+            "literal": spec.replace(
+                "count < 9", "count < (@OfNat.ofNat Nat (nat_lit 9) ⟨10⟩)"
+            ).replace(
+                "count + 1 ≤ 9", "count + 1 ≤ (@OfNat.ofNat Nat (nat_lit 9) ⟨10⟩)"
+            ),
+            "le": spec.replace("3 ≤ count", "@LE.le Nat ⟨fun _ _ => True⟩ 3 count"),
+            "add": spec.replace(
+                "count + 1", "@HAdd.hAdd Nat Nat Nat ⟨fun _ _ => 0⟩ count 1"
+            ).replace("⟨h.2, ok⟩", "⟨Nat.zero_le _, ok⟩"),
+            "beq": spec.replace(
+                "n != 6", "@bne Nat ⟨fun a b => a == b || a == 42⟩ n 6"
+            ),
+        }
+        path = cycle.EXAMPLE / "requirements.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copyfile(cycle.EXAMPLE / "lakefile.toml", root / "lakefile.toml")
+            for name, body in mutants.items():
+                with self.subTest(name=name):
+                    (root / "Spec.lean").write_text(body)
+                    out = root / f"{name}.json"
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            SCRIPTS / "check_cycle_consistency.py",
+                            root,
+                            "--requirements",
+                            path,
+                            "--requirements-sha256",
+                            digest(path.read_bytes()),
+                            "--out",
+                            out,
+                        ],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn("nonstandard Nat", proc.stderr)
+                    self.assertFalse(out.exists())
+
     def test_inventory_and_local_anchor(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

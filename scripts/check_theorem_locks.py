@@ -97,12 +97,14 @@ def _compiled_graph(root: Path, found: dict, entry: str) -> list[str]:
         targets.append(f'("{name}", `{mods[module]})')
     code = "\n".join("import " + m for m in mods.values()) + "\n"
     code += Path(__file__).with_name("definition_closure.lean").read_text()
+    if entry == "reviewGraph":
+        code += Path(__file__).with_name("review_questions.lean").read_text()
     names = ", ".join("`" + m for m in mods.values())
     code += f"\n#eval {entry} #[{names}] #[{', '.join(targets)}]\n"
     # Refresh even if a previous build succeeded before the source changed.
     for cmd, stdin in [(["lake", "build", *mods], None), (["lake", "env", "lean", "--stdin"], code)]:
         try:
-            proc = subprocess.run(cmd, cwd=root, input=stdin, capture_output=True, text=True, timeout=300)
+            proc = subprocess.run(cmd, check=False, cwd=root, input=stdin, capture_output=True, text=True, timeout=300)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError("closure tooling unavailable") from exc
         if proc.returncode:
@@ -322,7 +324,19 @@ def main() -> int:
     parser.add_argument("--proof-deps", action="store_true", help="Include the compiled proof graph in --json verification")
     parser.add_argument("--generate", action="store_true", help="Generate/overwrite locks file from current spec_dir")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--review", action="store_true", help="Trusted Lake semantic locks and proof budgets")
+    parser.add_argument("--review-sha256", help="Independent digest of the reviewed lock file")
+    parser.add_argument("--compress", metavar="THEOREM", help="Try a verified shorter proof in a private copy")
     args = parser.parse_args()
+    if args.review:
+        if args.closure or args.proof_deps or (args.generate and (args.compress or args.review_sha256)):
+            parser.error("review generation, validation and syntax locks are separate modes")
+        if not args.generate and not args.review_sha256:
+            parser.error("--review requires --review-sha256 for verification")
+        from theorem_review import review_cli
+        return review_cli(args)
+    if args.compress or args.review_sha256:
+        parser.error("--compress and --review-sha256 require --review")
 
     if args.proof_deps and (args.generate or not args.json):
         parser.error("--proof-deps requires --json verification")

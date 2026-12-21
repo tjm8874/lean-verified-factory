@@ -1,0 +1,68 @@
+{
+  "schema": "joint_plan.v1",
+  "units": [
+    {
+      "target": "contract.go:Reserve",
+      "definition": "Billing.reserve",
+      "theorem": "Billing.reserveValid",
+      "invariants": [
+        "progress"
+      ],
+      "premises": [
+        "Billing.advance"
+      ]
+    },
+    {
+      "target": "contract.go:Settle",
+      "definition": "Billing.settle",
+      "theorem": "Billing.settleValid",
+      "invariants": [
+        "preservation",
+        "progress"
+      ],
+      "premises": [
+        "Billing.advance",
+        "Billing.reserveValid",
+        "Billing.ordered"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "targets": [
+        "contract.go:Reserve",
+        "contract.go:Settle"
+      ],
+      "theorem": "Billing.ordered",
+      "invariants": [
+        "progress"
+      ],
+      "premises": [
+        "Billing.reserveValid",
+        "Billing.advance"
+      ]
+    }
+  ],
+  "helpers": [
+    {
+      "theorem": "Billing.advance",
+      "invariants": [
+        "progress"
+      ],
+      "premises": []
+    }
+  ],
+  "baseline": [
+    "Billing.advance"
+  ],
+  "definitions": [
+    "Billing.reserve",
+    "Billing.settle"
+  ],
+  "closure_sha256": {
+    "Billing.advance": "7fad30d9467ef3e2b8bbb50e000fe68674c345170b3410a8910b557ae8355fe4",
+    "Billing.ordered": "6fbd08a3d497ae3376cc0cbe94adcbe880d6999e636a7d6da6189ebc711b6444",
+    "Billing.reserveValid": "c615fb8457378b4ce025fae6de6af066a0aec493d0013fcb008625d86fc813e9",
+    "Billing.settleValid": "01ecbd49c79e11e420650449354f79f45c1a0a17f7d6a62ca6a35d3e5752ffab"
+  }
+}

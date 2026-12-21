@@ -15,6 +15,8 @@
 #   LEAN_ENV_SPEC_AUDIT      (default: 0)    — Inspect compiled theorem types and proofs (requires a build)
 #   LEAN_SPEC_MUTATION       (default: 0)    — Try deleting explicit guard premises
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
+#   THEOREM_REVIEW_FILE, THEOREM_REVIEW_SHA256 — optional pinned compiled review and cost limits
+#   JOINT_PLAN, JOINT_PLAN_SHA256, JOINT_PLAN_REPORT — optional pinned joint plan and fresh report
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
 #   SSOT_MANIFEST            (optional)      — Gate 2: path to ssot_codegen.toml (Single-Location Lean SSOT guard)
 #   AUDIT_LOC_MANIFEST       (optional)      — Gate 2: trusted job's generated LOC manifest
@@ -110,7 +112,22 @@ if [ -n "${CYCLE_REQUIREMENTS+x}${CYCLE_REQUIREMENTS_SHA256+x}${CLAUSE_INVENTORY
   unset CYCLE_REQUIREMENTS CYCLE_REQUIREMENTS_SHA256 CLAUSE_INVENTORY
 fi
 
+if [ -n "${THEOREM_REVIEW_FILE+x}${THEOREM_REVIEW_SHA256+x}" ]; then
+  python3 "$SCRIPT_DIR/check_theorem_locks.py" "$LEAN_SPEC_DIR" --review \
+    --locks "${THEOREM_REVIEW_FILE:?missing THEOREM_REVIEW_FILE}" \
+    --review-sha256 "${THEOREM_REVIEW_SHA256:?missing THEOREM_REVIEW_SHA256}" --json
+  unset THEOREM_REVIEW_FILE THEOREM_REVIEW_SHA256
+fi
+
 echo "=== [Gate 2] Static Analysis & Immutable Core ==="
+if [ -n "${JOINT_PLAN+x}${JOINT_PLAN_SHA256+x}${JOINT_PLAN_REPORT+x}" ]; then
+  python3 "$SCRIPT_DIR/check_joint_plan.py" "$LEAN_SPEC_DIR" \
+    --plan "${JOINT_PLAN:?missing JOINT_PLAN}" \
+    --plan-sha256 "${JOINT_PLAN_SHA256:?missing JOINT_PLAN_SHA256}" \
+    --out "${JOINT_PLAN_REPORT:?missing JOINT_PLAN_REPORT}"
+  unset JOINT_PLAN JOINT_PLAN_SHA256 JOINT_PLAN_REPORT
+fi
+
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   python3 "$SCRIPT_DIR/check_immutable_core.py" --base HEAD
 else

@@ -1,0 +1,4 @@
+name = "ReviewExample"
+defaultTargets = ["Spec"]
+[[lean_lib]]
+name = "Spec"
