@@ -205,7 +205,11 @@ def analyze(args):
     for row in report["findings"]:
         if row["severity"] in {"error", "human_review"}:
             row["routing"] = recommendation(row)
-            if row["routing"]["cause"] in {"counterexample", "decomposition"}:
+            if row["routing"]["cause"] == "non_terminating":
+                row["editable"] = None
+                row["severity"] = "human_review"
+                row["suggestion"] = "実行上限に達しました。時間のかかる証明箇所を確認してください。"
+            elif row["routing"]["cause"] in {"counterexample", "decomposition"}:
                 row["editable"] = None
                 row["severity"] = "human_review"
                 row["suggestion"] = "反例または分解の前提を人が確認するまで、修正を保留してください。"

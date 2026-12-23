@@ -54,6 +54,13 @@ if [ -n "${SPEC_GRADING_LEDGER+x}${SPEC_GRADING_CLARIFICATION_DIR+x}" ]; then
 fi
 
 echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
+if [ -n "${PROOF_RECEIPT+x}" ]; then
+  python3 "$SCRIPT_DIR/proof_receipt.py" "$LEAN_SPEC_DIR" \
+    --locks "${THEOREM_LOCKS_FILE:?missing THEOREM_LOCKS_FILE}" \
+    --receipt "${PROOF_RECEIPT:?missing receipt path}" \
+    --seconds "${PROOF_SECONDS-60}" --heartbeats "${PROOF_HEARTBEATS-200000}"
+  unset PROOF_RECEIPT
+fi
 if [ -d "$LEAN_SPEC_DIR" ]; then
   SPEC_BUILT=0
   if command -v lake >/dev/null 2>&1 && { [ -f "$LEAN_SPEC_DIR/lakefile.lean" ] || [ -f "$LEAN_SPEC_DIR/lakefile.toml" ]; }; then

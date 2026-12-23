@@ -1,0 +1,5 @@
+name = "LayerCert"
+defaultTargets = ["LayerCert"]
+
+[[lean_lib]]
+name = "LayerCert"

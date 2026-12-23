@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from requirement_data import require
 
 ROUTES = {
+    "non_terminating": "human_review",
     "counterexample": "human_review",
     "decomposition": "review_subtree",
     "missing_premise": "retrieve_premises",
@@ -13,7 +14,14 @@ ROUTES = {
 }
 
 
+def exhausted(log):
+    return bool(re.search(r"maximum number of heartbeats|heartbeat limit exceeded|"
+                          r"deterministic timeout|wall clock timeout", log, re.I))
+
+
 def classify(row):
+    if exhausted(row.get("evidence") or ""):
+        return "non_terminating"
     # A failure to prove something is never by itself evidence of falsity.
     lines = (row.get("evidence") or "").splitlines()
     goal = row.get("goal") or ""

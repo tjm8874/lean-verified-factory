@@ -1,8 +1,18 @@
 
 -- Appended only when generating a semantic review. Keep proof evidence out
 -- of definition_closure.lean's specification-only digest.
--- Mixed-radix enumeration, rightmost binder varies fastest. Never materialize
--- the product. A bounded miss says nothing about global satisfiability.
+-- Five field evaluations and the leading coefficient. Every triple
+-- of columns covers all 125 triples, but four-way interactions can be missed.
+private def jointValues (arity radix i : Nat) (orthogonal : Bool) : Array Nat :=
+  if orthogonal then
+    let a := i / 25
+    let b := i / 5 % 5
+    let c := i % 5
+    let row := (Array.range 5).map fun t => (a + b*t + c*t*t) % 5
+    (row.push c).extract 0 arity
+  else
+    (Array.range arity).reverse.map fun j => (i / radix^j) % radix
+
 private def jointProbe (args : Array Expr) (body : Expr) (hi budget : Nat) : MetaM Json := do
   let mut vars := #[]
   let mut premises := #[]
@@ -12,9 +22,12 @@ private def jointProbe (args : Array Expr) (body : Expr) (hi budget : Nat) : Met
     if t.isConstOf ``Nat then vars := vars.push arg
     else if ← Meta.isProp t then premises := premises.push t
     else unsupported := true
-  let result (status : String) (tried : Nat) (witness : Json := Json.null) :=
+  let orthogonal := hi == 4 && budget == 125 && 4 ≤ vars.size && vars.size ≤ 6
+  let result (status : String) (tried : Nat) (witness : Json := Json.null)
+      (checks : Json := Json.null) :=
     Json.mkObj [("status", toJson status), ("tried", toJson tried), ("witness", witness),
-      ("range", toJson [0, hi]), ("budget", toJson budget), ("arity", toJson vars.size)]
+      ("enumeration", toJson (if orthogonal then "oa_5_3" else "lexicographic")),
+      ("premises", checks), ("range", toJson [0, hi]), ("budget", toJson budget), ("arity", toJson vars.size)]
   if premises.isEmpty || vars.isEmpty then return result "not_applicable" 0
   -- The reviewed theorem itself must establish False under these premises.
   if body.isConstOf ``False then return result "proved_contradiction" 0
@@ -22,20 +35,16 @@ private def jointProbe (args : Array Expr) (body : Expr) (hi budget : Nat) : Met
   let radix := hi + 1
   let total := radix ^ vars.size
   for i in [:min budget total] do
-    let mut q := i
-    let mut digits := #[]
-    for _ in vars do
-      digits := digits.push (q % radix)
-      q := q / radix
-    let values := digits.reverse
-    let mut ok := true
+    let values := jointValues vars.size radix i orthogonal
+    let mut checks := #[]
     for premise in premises do
       let p := premise.replaceFVars vars (values.map mkNatLit)
       if p.hasFVar then return result "undecidable" (i+1)
       let b ← try Meta.whnf (← Meta.mkDecide p) catch _ => pure p
-      if b.isConstOf ``Bool.false then ok := false
+      if b.isConstOf ``Bool.false then checks := checks.push false
       else if !b.isConstOf ``Bool.true then return result "undecidable" (i+1)
-    if ok then return result "found" (i+1) (toJson values)
+      else checks := checks.push true
+    if checks.all id then return result "found" (i+1) (toJson values) (toJson checks)
   return result (if budget < total then "budget_exhausted" else "not_found") (min budget total)
 
 private def reviewGraph (hi budget : Nat) (mods : Array Name) (targets : Array (String × Name)) : MetaM Unit := do
