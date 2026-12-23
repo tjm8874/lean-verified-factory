@@ -76,6 +76,9 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
   fi
   if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
     FAITH_ARGS=("$LEAN_SPEC_DIR")
+    if [ -n "${SPEC_NAMESPACE+x}${IMPL_NAMESPACE+x}" ]; then
+      FAITH_ARGS+=(--isolate "${SPEC_NAMESPACE:?missing SPEC_NAMESPACE}" "${IMPL_NAMESPACE:?missing IMPL_NAMESPACE}")
+    fi
     if [ "${LEAN_ENV_SPEC_AUDIT:-0}" = "1" ]; then
       if [ "$SPEC_BUILT" != "1" ]; then
         echo "FAIL: LEAN_ENV_SPEC_AUDIT requires a compiled Lean project." >&2

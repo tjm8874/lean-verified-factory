@@ -103,3 +103,23 @@ private def proofGraph (mods : Array Name) (targets : Array (String × Name)) : 
     IO.println ("DEP_IMPORT " ++ (Json.arr #[toJson n.toString, toJson (depKind c),
       toJson (axs.map Name.toString)]).compress)
   IO.println s!"DEP_DONE {count}"
+
+-- Advisory change inventory. Unlike lockGraph, changes to proof terms must
+-- invalidate consumers too. Never feed this output to specification locks.
+private def changeGraph (mods : Array Name) (_ : Array (String × Name)) : MetaM Unit := do
+  let env ← getEnv
+  let owned ← ownedNames mods
+  let mut count := 0
+  for n in owned do
+    let some c := env.find? n | throwError "missing declaration {n}"
+    let some idx := env.getModuleIdxFor? n | throwError "missing owner {n}"
+    let body := match c with
+      | .thmInfo t => some t.value
+      | .defnInfo d => some d.value
+      | _ => none
+    let deps := c.type.getUsedConstants ++ (body.map Expr.getUsedConstants).getD #[]
+    IO.println ("CHANGE " ++ (Json.arr #[toJson n.toString,
+      toJson env.header.moduleNames[idx.toNat]!.toString, toJson (depKind c),
+      toJson (deps.map Name.toString), lockExpr c.type, (body.map lockExpr).getD Json.null]).compress)
+    count := count + 1
+  IO.println ("CHANGE_DONE " ++ (toJson (versionString, count)).compress)

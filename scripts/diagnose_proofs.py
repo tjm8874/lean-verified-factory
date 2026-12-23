@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from proof_boundary import checked_changes
+from proof_routing import recommendation
 from proof_diagnostics import IDENT, diagnose
 from requirement_data import digest, encoded, pinned_json, require, write_new
 
@@ -201,6 +202,13 @@ def analyze(args):
         report["findings"].extend(changes)
         report["delta_sha256"] = args.delta_sha256
         report["basis_sha256"] = args.basis_sha256
+    for row in report["findings"]:
+        if row["severity"] in {"error", "human_review"}:
+            row["routing"] = recommendation(row)
+            if row["routing"]["cause"] in {"counterexample", "decomposition"}:
+                row["editable"] = None
+                row["severity"] = "human_review"
+                row["suggestion"] = "反例または分解の前提を人が確認するまで、修正を保留してください。"
     report["requires_review"] = any(
         item["severity"] == "human_review" for item in report["findings"]
     )

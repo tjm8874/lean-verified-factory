@@ -48,3 +48,53 @@ python3 scripts/abba_gate.py --cmd-a "$A" --cmd-b "$B" --pairs 3 --min-gain-pct=
 ```
 
 この比較は同じビルドキャッシュで、ビルド・コスト再生・閉包検査を個別に実行した場合と統合した場合を測る。構文検査単独との速度比較ではない。
+
+## 全仮定を同時に満たす自然数を探す
+
+`questions.joint_nat` は引数ごとに異なる値を試す。既定では各引数を 0〜4 とし、最後の引数から順に変えて最大125組を調べる。たとえば `x < y` と `y < z` なら、8組目の `[0,1,2]` で止まる。`--review-nat-max 6 --review-budget 343` を付けると、`x < y` と `y + 5 ≤ z` に対しても `[0,1,6]` が見つかる。探索条件を変えても仕様の指紋は変わらない。
+
+`found` は成立例あり、`not_found` は指定範囲内で未発見、`budget_exhausted` は探索途中での打ち切りを表す。判定できない仮定や未対応の引数があれば `undecidable`、自然数の引数か仮定がなければ `not_applicable` とする。`proved_contradiction` は対象定理が仮定から直接 `False` を証明した場合に限る。探索結果だけで検証を不合格にしない。
+
+## 仕様の独立性と変更の影響を調べる
+
+信頼済みのプロジェクトで次のコマンドを実行する。例では仕様と実装をそれぞれ `Spec`、`Impl` 名前空間に置き、両者を結ぶ定理は外に置く。
+
+```sh
+python3 scripts/check_lean_spec_faithfulness.py spec --isolate Spec Impl --json
+python3 scripts/change_inventory.py spec --out first.json
+python3 scripts/change_inventory.py spec --previous first.json --previous-sha256 "$PIN" --out second.json
+```
+
+一つ目の検査は、仕様から実装への直接・間接の参照、型と本体が一致する定義、ローカルの不透明な依存を拒否する。一括検証では `SPEC_NAMESPACE` と `IMPL_NAMESPACE` に両方の名前を指定する。任意の式の意味的な同値性や、数値定数の妥当性までは判定しない。
+
+`PIN` にはレビュー済みの前版の SHA-256 を使う。台帳には定理の証明本体も含めて変更を記録する。`recheck` は変更の影響を受ける候補、`outside_closure` は依存関係をたどっても変更に行き着かない定理を示す。追跡できない入力ファイルの変更や Lean の版の変更があれば、全件を再検証候補に戻す。外部パッケージの内部やプロジェクト外の処理が未検証のため、この台帳を使って検証を省略しない。
+
+## 診断をまとめて実行する
+
+`python3 scripts/lean_worker_pool.py spec sources.json --jobs 2` は、Lean ソース文字列の JSON 配列を入力順に判定する。信頼済みの固定した環境でのみ使う。各ワーカーは直近4種類の import ヘッダーを保持し、候補の宣言と診断を毎回破棄する。実行中に依存先を変えない。失敗した候補があれば終了値は非ゼロになる。正式な検証では従来どおりビルドと公理監査を行う。
+
+## 証明の失敗と対応を記録する
+
+`diagnose_proofs.py` の `routing` は、反例があれば人による確認、矛盾する分岐なら部分証明の見直し、使える局所仮定があれば前提の確認を勧める。分類不能なら再試行は1回までとする。診断から自動で仕様や証明を書き換える処理はない。既存の `examples/ci-diagnostics/cases.json` の4件には、証明の原因を判定できる情報がなく、全件が分類不能だった。実運用の自動振り分けには使わない。
+
+`python3 scripts/eval_agent_efficiency.py outcomes.jsonl --proof-outcomes` は次の形式を1タスク1行で読む。各組は成功数と試行数を表す。試行が0回ならスコアは未測定となる。
+
+```json
+{"type":"PROOF_OUTCOME","task":"a","tools":[2,3],"subgoals":[1,1],"passed":true,"assisted":false,"finding":null}
+{"type":"PROOF_OUTCOME","task":"b","tools":[1,2],"subgoals":[0,1],"passed":false,"assisted":true,"blocked_by":"lemma1","finding":{"kind":"UNCLASSIFIED","goal":"3 < 2","evidence":"unsolved goals\n⊢ 3 < 2"},"response":"human_review","retries":0}
+```
+
+診断があるときは `finding` に診断結果、`response` に実際の対応、`retries` に再試行数を記録する。推奨経路から外れた場合は該当行に警告を残し、非ゼロで終了する。補助の有無は入力記録に依存する。
+
+## 追加検査の実測
+
+比較元は `3bb3234beb53e2985bd50555714f7b06838b2c13`、Lean は 4.36.0 を使った。次の試験は一時プロジェクトを作り、検査ごとに入力を変える。
+
+```sh
+python3 -m unittest discover -s tests -p test_theorem_review.py -v
+python3 -m unittest discover -s tests -p test_change_inventory.py -v
+```
+
+- 仕様が実装を直接呼ぶ場合、別定義を経由する場合、本体をコピーした場合は、いずれもビルドが通り、独立性の検査で不合格になった。仕様の変更後は関連する2定理が再検証候補になり、独立した1定理は依存範囲の外に残った。生成スクリプトの変更を加えると全件が候補に戻った。検証を省略した場合の短縮時間は未測定。
+- 偽の数値比較、同じ分岐内の矛盾、局所仮定の見落としの3例を分類した。反例に対して再試行を選んだ記録には警告が出た。これらは診断ログの例であり、任意の命題を反証する検査ではない。
+- Apple M5 Max で `import Std` を共有する16本の自然数の等式を処理した。成立する8本と成立しない8本を交互に置き、個別の Lean 起動を A、単一ワーカーを B として A、B、B、A の順に3組を測定した。バッチあたりの中央値は A が10.04秒、B が2.06秒で、全件の合否が一致した。異なる import や大規模な証明での短縮幅は未確認。

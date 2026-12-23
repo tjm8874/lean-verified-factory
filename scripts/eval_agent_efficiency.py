@@ -162,8 +162,22 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--repair-plan", type=Path, help="Use strict paired repair events")
     parser.add_argument("--repair-plan-sha256", help="Independent SHA-256 of the preregistered plan")
+    parser.add_argument("--proof-outcomes", action="store_true", help="Audit PROOF_OUTCOME JSONL records")
     parser.add_argument("--joint-study", action="store_true", help="Measure planned and control repair trials")
     args = parser.parse_args()
+    if args.proof_outcomes:
+        from proof_routing import process_report
+        from requirement_data import decode
+
+        if args.repair_plan or args.repair_plan_sha256 or args.joint_study:
+            parser.error("proof outcomes require a separate log")
+        try:
+            with Path(args.transcript).open("rb") as stream:
+                result = process_report(decode(line) for line in stream)
+        except (ValueError, KeyError, TypeError, OSError):
+            parser.error("invalid proof outcome records")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return int(result["warning_count"] != 0)
     if args.joint_study and not args.repair_plan:
         parser.error("--joint-study requires --repair-plan")
 

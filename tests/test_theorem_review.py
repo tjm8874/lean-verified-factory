@@ -44,6 +44,33 @@ class Review(unittest.TestCase):
         self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_independent_nat_witnesses(self):
+        self.src.write_text(self.original + """
+theorem chain (x y z : Nat) (h : x < y) (k : y < z) : x < z := by omega
+theorem cycle (x y z : Nat) (h : x < y) (k : y < x) : x < z := by omega
+theorem gap (x y z : Nat) (h : x < y) (k : y + 5 ≤ z) : x < z := by omega
+theorem impossible (x y : Nat) (h : x < y) (k : y < x) : False := by omega
+theorem unknownCase (x : Nat) (h : ∀ n : Nat, n < x) : x = x := by rfl
+""")
+        self.pin = self.cli("--generate")["sha256"]
+
+        def search(review, key):
+            return review["locks"][key]["questions"]["joint_nat"]
+
+        old = json.loads(self.locks.read_bytes())
+        self.assertEqual(search(old, "chain")["witness"], [0, 1, 2])
+        self.assertEqual(search(old, "chain")["tried"], 8)
+        for name in ("cycle", "gap"):
+            self.assertEqual(search(old, name)["status"], "not_found")
+            self.assertEqual(search(old, name)["tried"], 125)
+        self.assertEqual(search(old, "impossible")["status"], "proved_contradiction")
+        self.assertEqual(search(old, "unknownCase")["status"], "undecidable")
+        new = self.cli("--review-nat-max", "6", "--review-budget", "343")
+        self.assertEqual(new["stale"], [])
+        self.assertEqual(search(new["observed"], "gap")["witness"], [0, 1, 6])
+        short = self.cli("--review-budget", "7")["observed"]
+        self.assertEqual(search(short, "chain")["status"], "budget_exhausted")
+
     def test_compiled_review_and_verified_reduction(self):
         self.pin = self.cli("--generate")["sha256"]
         self.assertEqual(self.pin, hashlib.sha256(self.locks.read_bytes()).hexdigest())

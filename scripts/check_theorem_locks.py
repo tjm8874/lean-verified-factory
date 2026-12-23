@@ -80,7 +80,7 @@ def extract_theorem_signatures(root: Path) -> dict[str, dict]:
     return out
 
 
-def _compiled_graph(root: Path, found: dict, entry: str) -> list[str]:
+def _compiled_graph(root: Path, found: dict, entry: str, *, nat_max=4, budget=125) -> list[str]:
     """Opt-in for trusted Lake projects with source roots at spec_dir."""
     from check_lean_axioms import audit_lean_dir, lean_module_names
 
@@ -98,7 +98,10 @@ def _compiled_graph(root: Path, found: dict, entry: str) -> list[str]:
     code = "\n".join("import " + m for m in mods.values()) + "\n"
     code += Path(__file__).with_name("definition_closure.lean").read_text()
     if entry == "reviewGraph":
+        if type(nat_max) is not int or type(budget) is not int or not (0 <= nat_max <= 1000 and 1 <= budget <= 10000):
+            raise ValueError("invalid Nat search limits")
         code += Path(__file__).with_name("review_questions.lean").read_text()
+        entry = f"reviewGraph {nat_max} {budget}"
     names = ", ".join("`" + m for m in mods.values())
     code += f"\n#eval {entry} #[{names}] #[{', '.join(targets)}]\n"
     # Refresh even if a previous build succeeded before the source changed.
@@ -325,6 +328,8 @@ def main() -> int:
     parser.add_argument("--generate", action="store_true", help="Generate/overwrite locks file from current spec_dir")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--review", action="store_true", help="Trusted Lake semantic locks and proof budgets")
+    parser.add_argument("--review-nat-max", type=int, default=4)
+    parser.add_argument("--review-budget", type=int, default=125)
     parser.add_argument("--review-sha256", help="Independent digest of the reviewed lock file")
     parser.add_argument("--compress", metavar="THEOREM", help="Try a verified shorter proof in a private copy")
     args = parser.parse_args()
