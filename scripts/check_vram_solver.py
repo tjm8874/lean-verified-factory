@@ -182,10 +182,29 @@ fn main() {
     return len(rows)
 
 
+def certify_sample(out):
+    """Replay equally spaced rows from the native helper comparison."""
+    from layer_certificate import replay
+    from requirement_data import encoded, read_json, write_new
+
+    rows = (out / "inputs.txt").read_text().splitlines()
+    formulas, proofs = [], []
+    count = min(64, len(rows))
+    for i in range(count):
+        n, p, a, k = map(int, rows[i * (len(rows) - 1) // max(1, count - 1)].split())
+        formulas.append(dict(minimum=0, layers=n, price=p, available=a))
+        proofs.append({"maximum": k})
+    path = out / "sample.pbcert.json"
+    write_new(out / "formulas.json", encoded(formulas))
+    write_new(path, encoded(proofs))
+    return replay(formulas, read_json(path))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--certify-layers", action="store_true")
     a = parser.parse_args()
     repo, out = a.repo.resolve(), a.out.resolve()
     require(
@@ -199,6 +218,8 @@ def main():
         "theorems": model(repo, out),
         "rows": compare(repo, out),
     }
+    if a.certify_layers:
+        result["layer_certificate_sample"] = certify_sample(out)
     result["rustc_solver_body_sha256"] = compiler_mir(repo, out)
     result["inline_spec"] = bridge(out, out / "bridge", "solver")
     (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")

@@ -54,6 +54,13 @@ if [ -n "${SPEC_GRADING_LEDGER+x}${SPEC_GRADING_CLARIFICATION_DIR+x}" ]; then
 fi
 
 echo "=== [Gate 1] Formal Verification (Lean 4 — Fail-Closed) ==="
+if [ -n "${PROOF_RECEIPT+x}" ]; then
+  python3 "$SCRIPT_DIR/proof_receipt.py" "$LEAN_SPEC_DIR" \
+    --locks "${THEOREM_LOCKS_FILE:?missing THEOREM_LOCKS_FILE}" \
+    --receipt "${PROOF_RECEIPT:?missing receipt path}" \
+    --seconds "${PROOF_SECONDS-60}" --heartbeats "${PROOF_HEARTBEATS-200000}"
+  unset PROOF_RECEIPT
+fi
 if [ -d "$LEAN_SPEC_DIR" ]; then
   SPEC_BUILT=0
   if command -v lake >/dev/null 2>&1 && { [ -f "$LEAN_SPEC_DIR/lakefile.lean" ] || [ -f "$LEAN_SPEC_DIR/lakefile.toml" ]; }; then
@@ -76,6 +83,9 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
   fi
   if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
     FAITH_ARGS=("$LEAN_SPEC_DIR")
+    if [ -n "${SPEC_NAMESPACE+x}${IMPL_NAMESPACE+x}" ]; then
+      FAITH_ARGS+=(--isolate "${SPEC_NAMESPACE:?missing SPEC_NAMESPACE}" "${IMPL_NAMESPACE:?missing IMPL_NAMESPACE}")
+    fi
     if [ "${LEAN_ENV_SPEC_AUDIT:-0}" = "1" ]; then
       if [ "$SPEC_BUILT" != "1" ]; then
         echo "FAIL: LEAN_ENV_SPEC_AUDIT requires a compiled Lean project." >&2

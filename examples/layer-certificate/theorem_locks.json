@@ -1,0 +1,23 @@
+{
+  "schema_version": "theorem_locks.v1",
+  "locks": [
+    {
+      "theorem": "checkCert_sound",
+      "file": "LayerCert.lean",
+      "signature": "(f : Formula) (c : Cert) (h : checkCert f c = true) : claim f c",
+      "statement_sha256": "cb046ce5562c47a519064bb2097ab3268e425dfb89c4b83aa28f3bf0cc9abe4b"
+    },
+    {
+      "theorem": "exactFit",
+      "file": "LayerCert.lean",
+      "signature": ": claim ⟨0, 24, 3, 21⟩ (.maximum 7)",
+      "statement_sha256": "45f5c2dc7d65e60bb1de00f794233dfb97b2d84769830d46af14e61a558ff075"
+    },
+    {
+      "theorem": "insufficient",
+      "file": "LayerCert.lean",
+      "signature": ": claim ⟨8, 24, 3, 21⟩ .unsat",
+      "statement_sha256": "858f7f73f7a80ebc766a782110b3ccaa60254ac8bd7ad318b586cfe4453966b3"
+    }
+  ]
+}

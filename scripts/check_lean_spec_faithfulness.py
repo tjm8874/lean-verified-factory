@@ -877,6 +877,7 @@ def main() -> int:
     parser.add_argument("spec_dir", help="Root directory containing .lean files")
     parser.add_argument("--env-check", action="store_true", help="Also run MetaM Expr AST scan via `lake env lean`")
     parser.add_argument("--module", action="append", default=[], help="Module(s) for --env-check")
+    parser.add_argument("--isolate", nargs=2, metavar=("SPEC_NAMESPACE", "IMPL_NAMESPACE"))
     parser.add_argument("--spec-mutation", action="store_true", help="Run Spec Premise Mutation Testing via `lake env lean`")
     parser.add_argument("--locks", default=None, help="Optional theorem_locks.json to scope --spec-mutation")
     parser.add_argument("--max-proof-lines", type=int, default=80, help="Modularity threshold for max lines per theorem")
@@ -897,6 +898,19 @@ def main() -> int:
         max_indent_spaces=args.max_indent_spaces,
         strict_modularity=args.strict_modularity,
     )
+    if args.isolate:
+        from change_inventory import inventory, isolation
+
+        try:
+            violations = isolation(inventory(root), *args.isolate)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            violations = {"inventory": [str(exc)]}
+        res["spec_impl"] = violations
+        if violations:
+            res["status"] = "FAIL"
+            res["violations"] += len(violations)
+            if not args.json:
+                print("SPEC/IMPL isolation failed", violations)
     if args.env_check:
         env_res = run_env_junk_scan(root, list(args.module))
         res["env_check"] = env_res

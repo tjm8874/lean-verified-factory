@@ -51,17 +51,17 @@ def measure(root):
     return found
 
 
-def snapshot(root):
+def snapshot(root, *, nat_max=4, budget=125):
     found = measure(root)
     nodes = {name: {} for name in found}
     evidence = {}
-    for line in _compiled_graph(root, found, "reviewGraph"):
+    for line in _compiled_graph(root, found, "reviewGraph", nat_max=nat_max, budget=budget):
         if line.startswith("LOCK_ROW "):
             key, name, typ, body = json.loads(line[9:])
             require(name not in nodes[key], "duplicate closure node")
             nodes[key][name] = digest(encoded([typ, body]))
         if line.startswith("REVIEW "):
-            key, name, lean, axs, used, eq, samples = json.loads(line[7:])
+            key, name, lean, axs, used, eq, samples, joint = json.loads(line[7:])
             require(
                 key not in evidence and set(axs) <= STANDARD_AXIOMS, "invalid evidence"
             )
@@ -71,6 +71,7 @@ def snapshot(root):
                 "proof_binder_used": used,
                 "conclusion_defeq": eq,
                 "premise_at_nat_0_to_4": samples,
+                "joint_nat": joint,
             }
     require(evidence.keys() == found.keys(), "incomplete review")
     locks = {}
@@ -138,7 +139,7 @@ def compare(baseline, current):
     }
 
 
-def compress(root, baseline, current, found, key):
+def compress(root, baseline, current, found, key, **limits):
     """Try exactly one local simplification. Never edit the submission."""
     require(key in found, "unknown proof")
     loc = found[key]
@@ -149,7 +150,7 @@ def compress(root, baseline, current, found, key):
         clone = Path(tmp) / "spec"
         shutil.copytree(root, clone, ignore=shutil.ignore_patterns(".lake", ".git"))
         (clone / loc["file"]).write_bytes(source[:a] + b":= by rfl" + source[b:])
-        candidate, _ = snapshot(clone)
+        candidate, _ = snapshot(clone, **limits)
     result = compare(baseline, candidate)
     before, after = current["locks"][key], candidate["locks"][key]
     require(
@@ -170,19 +171,20 @@ def review_cli(args):
     try:
         root = Path(args.spec_dir).resolve()
         path = Path(args.locks)
+        limits = dict(nat_max=args.review_nat_max, budget=args.review_budget)
         if args.generate:
-            data = encoded(snapshot(root)[0])
+            data = encoded(snapshot(root, **limits)[0])
             write_new(path, data)
             result = {"status": "PASS", "sha256": digest(data)}
         else:
             baseline = pinned_json(path, args.review_sha256)
             review_index(baseline)
-            current, found = snapshot(root)
+            current, found = snapshot(root, **limits)
             result = compare(baseline, current)
             if args.compress:
                 require(not result["stale"], "cannot compress changed statements")
                 result["proposal"] = compress(
-                    root, baseline, current, found, args.compress
+                    root, baseline, current, found, args.compress, **limits
                 )
     except (
         ValueError,
