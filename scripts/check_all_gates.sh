@@ -83,6 +83,9 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
   fi
   if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
     FAITH_ARGS=("$LEAN_SPEC_DIR")
+    if [ -n "${CONSTRUCTIVE_DEF+x}${CONSTRUCTIVE_THEOREM+x}" ]; then
+      FAITH_ARGS+=(--constructive-pair "${CONSTRUCTIVE_DEF:?missing definition}" "${CONSTRUCTIVE_THEOREM:?missing theorem}")
+    fi
     if [ -n "${SPEC_NAMESPACE+x}${IMPL_NAMESPACE+x}" ]; then
       FAITH_ARGS+=(--isolate "${SPEC_NAMESPACE:?missing SPEC_NAMESPACE}" "${IMPL_NAMESPACE:?missing IMPL_NAMESPACE}")
     fi

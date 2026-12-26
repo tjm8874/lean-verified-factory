@@ -15,10 +15,10 @@ def inventory(root):
             done.append(json.loads(line.split(" ", 1)[1]))
         if not line.startswith("CHANGE "):
             continue
-        name, module, kind, deps, typ, body = json.loads(line[7:])
+        name, module, kind, deps, typ, body, audit = json.loads(line[7:])
         require(name not in nodes, "duplicate declaration")
         nodes[name] = dict(module=module, kind=kind, deps=sorted(set(deps)),
-                           expression=digest(encoded([typ, body])))
+                           expression=digest(encoded([typ, body])), audit=audit)
     require(len(done) == 1 and done[0][1] == len(nodes) > 0, "incomplete inventory")
     files = {}
     for file in sorted(root.rglob("*")):
@@ -50,7 +50,7 @@ def isolation(graph, spec, impl):
 
     def select(prefix):
         require(prefix and not prefix.endswith("."), "invalid namespace")
-        return {k for k in nodes if k.startswith(prefix + ".")}
+        return {k for k, row in nodes.items() if row["audit"]["user_name"].startswith(prefix + ".")}
 
     specs, implementations = select(spec), select(impl)
     targets = {n for n in specs if nodes[n]["kind"] in {"definition", "opaque", "axiom"}}
@@ -68,6 +68,36 @@ def isolation(graph, spec, impl):
         if blocked:
             violations[name] = sorted(blocked)
     return violations
+
+
+def constructive(graph, pairs):
+    """Check explicit public contracts. Only executable bodies need to compute."""
+    nodes = graph["nodes"]
+    edges = {n: row["audit"]["body_deps"] for n, row in nodes.items()
+             if row["kind"] == "definition"}
+    findings = []
+    for impl, proof in pairs:
+        errors = set()
+        if impl not in edges:
+            errors.add("missing definition")
+        elif nodes[impl]["audit"]["logical"]:
+            errors.add("expected a data-producing definition")
+        if nodes.get(proof, {}).get("kind") != "theorem":
+            errors.add("missing theorem")
+        else:
+            goal = nodes[proof]["audit"]
+            if goal["existential"] or impl not in goal["conclusion"]:
+                errors.add("conclusion must refer to the definition directly")
+        for name in closure(edges, [impl]) & nodes.keys():
+            node = nodes[name]
+            if node["kind"] in {"axiom", "opaque"} or node["audit"]["noncomputable"]:
+                errors.add(name)
+            if node["kind"] == "definition":
+                errors.update(node["audit"]["escapes"])
+        if errors:
+            findings.append(dict(rule="NON_CONSTRUCTIVE_ESCAPE", definition=impl,
+                                 theorem=proof, reasons=sorted(errors)))
+    return findings
 
 
 def impact(graph, previous=None, previous_pin=None):

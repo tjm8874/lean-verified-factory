@@ -47,7 +47,7 @@ class Review(unittest.TestCase):
 
     def test_three_column_coverage(self):
         code = (ROOT / "scripts/review_questions.lean").read_text()
-        helper = code[code.index("private def jointValues"):code.index("private def jointProbe")]
+        helper = code[code.index("private def jointValues"):code.index("private def natBinder")]
         proc = subprocess.run(["lean", "--stdin"], input="import Lean\n" + helper +
             "#eval IO.println (Lean.toJson ([false,true].map fun flag => "
             "(List.range 125).map fun i => jointValues 6 5 i flag)).compress\n",
@@ -62,6 +62,21 @@ class Review(unittest.TestCase):
 
     def test_independent_nat_witnesses(self):
         self.src.write_text(self.original + """
+abbrev Count := Nat
+abbrev Index := Count
+def Size := Nat
+theorem namedN (x : Count) (h : x = 1) : x = 1 := h
+theorem doubleN (x : Index) (h : x = 1) : x = 1 := h
+theorem mixedN (x : Nat) (y : Count) (h : x < y) : x < y := h
+theorem finiteN (x : Fin 5) (h : x = x) : x = x := h
+theorem sizeN (x : Size) (h : x = x) : x = x := h
+noncomputable def fog : Nat := Classical.choice (inferInstance : Nonempty Nat)
+noncomputable def probeN (x : Nat) : Nat := if x = 0 then fog else x
+theorem mixed (x : Nat) (h : 0 < probeN x) (k : x = 1) : x > 0 := by omega
+theorem reversedN (x : Nat) (k : x = 1) (h : 0 < probeN x) : x > 0 := by omega
+theorem excluded (x : Nat) (h : 0 < probeN x) (k : x = 6) : x > 0 := by omega
+theorem uncertain (x : Nat) (h : fog = x) : fog = x := h
+theorem later (x : Nat) (h : 0 < probeN x) : 0 < probeN x := h
 theorem six (a b c d e f : Nat) (h : a < b) (k : b < c) : a < c := by omega
 theorem fourWay (a b c d e f : Nat) (h : a+b+c = 0) (k : f = 1) : a = 0 := by omega
 theorem chain (x y z : Nat) (h : x < y) (k : y < z) : x < z := by omega
@@ -82,6 +97,26 @@ theorem unknownCase (x : Nat) (h : ∀ n : Nat, n < x) : x = x := by rfl
         self.assertEqual(search(old, "six")["premises"], [True, True])
         self.assertEqual(search(old, "six")["enumeration"], "oa_5_3")
         self.assertEqual(search(old, "fourWay")["status"], "budget_exhausted")
+        for name in ("namedN", "doubleN", "mixed", "reversedN", "later"):
+            self.assertEqual(search(old, name)["witness"], [1])
+            self.assertEqual(search(old, name)["tried"], 2)
+        self.assertEqual(search(old, "later")["unknown"], 1)
+        self.assertEqual(search(old, "excluded")["status"], "not_found")
+        self.assertEqual(search(old, "excluded")["unknown"], 0)
+        self.assertEqual(search(old, "uncertain")["unknown"], 5)
+        self.assertEqual(search(old, "uncertain")["status"], "undecidable")
+        for name in ("finiteN", "sizeN"):
+            self.assertEqual(search(old, name)["arity"], 0)
+        self.assertEqual(search(old, "mixedN")["witness"], [0, 1])
+        self.assertEqual(old["locks"]["doubleN"]["questions"]["premise_at_nat_0_to_4"],
+                         [[False, True, False, False, False]])
+        for budget in ("126", "250"):
+            result = self.cli("--review-budget", budget)
+            self.assertEqual(result["stale"], [])
+            review = result["observed"]
+            self.assertEqual(search(review, "six")["witness"], search(old, "six")["witness"])
+            self.assertEqual(search(review, "fourWay")["tried"], 126)
+            self.assertEqual(search(review, "fourWay")["witness"], [0, 0, 0, 0, 0, 1])
         for name in ("cycle", "gap"):
             self.assertEqual(search(old, name)["status"], "not_found")
             self.assertEqual(search(old, name)["tried"], 125)
@@ -91,6 +126,7 @@ theorem unknownCase (x : Nat) (h : ∀ n : Nat, n < x) : x = x := by rfl
         self.assertEqual(new["stale"], [])
         self.assertEqual(search(new["observed"], "gap")["witness"], [0, 1, 6])
         short = self.cli("--review-budget", "7")["observed"]
+        self.assertEqual(search(short, "six")["witness"], search(old, "six")["witness"])
         self.assertEqual(search(short, "chain")["status"], "budget_exhausted")
 
     def test_compiled_review_and_verified_reduction(self):

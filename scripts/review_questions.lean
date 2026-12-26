@@ -13,39 +13,65 @@ private def jointValues (arity radix i : Nat) (orthogonal : Bool) : Array Nat :=
   else
     (Array.range arity).reverse.map fun j => (i / radix^j) % radix
 
+private def natBinder (t : Expr) : MetaM Bool := Meta.withReducible do
+  return (← Meta.whnf t).isConstOf ``Nat
+
 private def jointProbe (args : Array Expr) (body : Expr) (hi budget : Nat) : MetaM Json := do
   let mut vars := #[]
   let mut premises := #[]
   let mut unsupported := false
   for arg in args do
     let t ← Meta.inferType arg
-    if t.isConstOf ``Nat then vars := vars.push arg
+    if ← natBinder t then vars := vars.push arg
     else if ← Meta.isProp t then premises := premises.push t
     else unsupported := true
-  let orthogonal := hi == 4 && budget == 125 && 4 ≤ vars.size && vars.size ≤ 6
+  let orthogonal := hi == 4 && 4 ≤ vars.size && vars.size ≤ 6
   let result (status : String) (tried : Nat) (witness : Json := Json.null)
-      (checks : Json := Json.null) :=
+      (checks : Json := Json.null) (unknown : Nat := 0) :=
     Json.mkObj [("status", toJson status), ("tried", toJson tried), ("witness", witness),
       ("enumeration", toJson (if orthogonal then "oa_5_3" else "lexicographic")),
-      ("premises", checks), ("range", toJson [0, hi]), ("budget", toJson budget), ("arity", toJson vars.size)]
+      ("premises", checks), ("unknown", toJson unknown), ("range", toJson [0, hi]), ("budget", toJson budget), ("arity", toJson vars.size)]
   if premises.isEmpty || vars.isEmpty then return result "not_applicable" 0
   -- The reviewed theorem itself must establish False under these premises.
   if body.isConstOf ``False then return result "proved_contradiction" 0
   if unsupported then return result "undecidable" 0
   let radix := hi + 1
   let total := radix ^ vars.size
-  for i in [:min budget total] do
-    let values := jointValues vars.size radix i orthogonal
-    let mut checks := #[]
+  let limit := min budget total
+  -- Keep the same prefix at every budget. Skip table rows during the
+  -- lexicographic tail without counting the duplicates as attempts.
+  let mut seen : Std.HashSet (Array Nat) := {}
+  let mut cursor := 0
+  let mut unknown := 0
+  for i in [:limit] do
+    let mut values := #[]
+    if orthogonal && i < 125 then
+      values := jointValues vars.size radix i true
+      seen := seen.insert values
+    else
+      for _ in [:seen.size + 1] do
+        values := jointValues vars.size radix cursor false
+        cursor := cursor + 1
+        if !seen.contains values then break
+    let mut decided := true
+    let mut excluded := false
     for premise in premises do
       let p := premise.replaceFVars vars (values.map mkNatLit)
-      if p.hasFVar then return result "undecidable" (i+1)
+      if p.hasFVar then
+        decided := false
+        continue
       let b ← try Meta.whnf (← Meta.mkDecide p) catch _ => pure p
-      if b.isConstOf ``Bool.false then checks := checks.push false
-      else if !b.isConstOf ``Bool.true then return result "undecidable" (i+1)
-      else checks := checks.push true
-    if checks.all id then return result "found" (i+1) (toJson values) (toJson checks)
-  return result (if budget < total then "budget_exhausted" else "not_found") (min budget total)
+      if b.isConstOf ``Bool.false then
+        excluded := true
+        break
+      if !b.isConstOf ``Bool.true then decided := false
+    if excluded then continue
+    if decided then
+      return result "found" (i+1) (toJson values) (toJson (List.replicate premises.size true)) unknown
+    unknown := unknown + 1
+  let status := if budget < total then "budget_exhausted"
+    else if unknown > 0 then "undecidable" else "not_found"
+  return result status limit Json.null Json.null unknown
 
 private def reviewGraph (hi budget : Nat) (mods : Array Name) (targets : Array (String × Name)) : MetaM Unit := do
   lockGraph mods targets
@@ -72,7 +98,7 @@ private def reviewGraph (hi budget : Nat) (mods : Array Name) (targets : Array (
         for n in [:5] do
           let mut p := t
           for v in args do
-            if (← Meta.inferType v).isConstOf ``Nat then p := p.replaceFVar v (mkNatLit n)
+            if ← natBinder (← Meta.inferType v) then p := p.replaceFVar v (mkNatLit n)
           let ans ← try
             let b ← Meta.whnf (← Meta.mkDecide p)
             pure (if b.isConstOf ``Bool.true then toJson true else

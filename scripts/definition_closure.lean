@@ -118,8 +118,23 @@ private def changeGraph (mods : Array Name) (_ : Array (String × Name)) : MetaM
       | .defnInfo d => some d.value
       | _ => none
     let deps := c.type.getUsedConstants ++ (body.map Expr.getUsedConstants).getD #[]
+    let goal := c.type.getForallBody.consumeMData
+    let logical ← Meta.forallTelescope c.type fun _ result => do
+      let result ← Meta.whnf result
+      return result.isProp || (← Meta.isProp result)
+    let computational := (body.map Expr.getUsedConstants).getD #[]
+    let escapes := computational.filter fun d =>
+      isNoncomputable env d || d == ``Classical.choice || d == ``Classical.choose
+    let audit := Json.mkObj [
+      ("user_name", toJson (privateToUserName n).toString),
+      ("logical", toJson logical),
+      ("noncomputable", toJson (isNoncomputable env n)),
+      ("escapes", toJson (escapes.map Name.toString)),
+      ("body_deps", toJson (computational.map Name.toString)),
+      ("conclusion", toJson (goal.getUsedConstants.map Name.toString)),
+      ("existential", toJson (goal.isAppOf ``Exists))]
     IO.println ("CHANGE " ++ (Json.arr #[toJson n.toString,
       toJson env.header.moduleNames[idx.toNat]!.toString, toJson (depKind c),
-      toJson (deps.map Name.toString), lockExpr c.type, (body.map lockExpr).getD Json.null]).compress)
+      toJson (deps.map Name.toString), lockExpr c.type, (body.map lockExpr).getD Json.null, audit]).compress)
     count := count + 1
   IO.println ("CHANGE_DONE " ++ (toJson (versionString, count)).compress)
