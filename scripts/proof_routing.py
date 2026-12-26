@@ -60,6 +60,7 @@ def process_report(records):
     outcomes, causes, responses = Counter(), Counter(), defaultdict(Counter)
     stages = {key: [0, 0] for key in ("tools", "subgoals", "proof")}
     rows, seen = [], set()
+    strata = defaultdict(lambda: defaultdict(Counter))
     for event in records:
         task = event["task"]
         require(event["type"] == "PROOF_OUTCOME" and isinstance(task, str)
@@ -92,10 +93,21 @@ def process_report(records):
         else:
             require(event.get("response") is None and event.get("retries", 0) == 0,
                     "unattributed response")
+        kind, model = event.get("task_kind", "unspecified"), event.get("model", "unspecified")
+        require(kind in ("constructive_def_thm", "declarative_proof", "repair", "unspecified")
+                and isinstance(model, str) and model.strip(), "bad proof stratum")
+        violated = event.get("instruction_violation")
+        require("instruction_violation" not in event or type(violated) is bool, "bad compliance record")
+        bucket = strata[model][kind]
+        bucket.update(tasks=1, passed=int(passed), evaluated=int(violated is not None),
+                      violations=int(violated is True))
         rows.append(row)
     require(rows, "empty study")
     n = sum(causes.values())
-    return dict(tasks=rows, outcomes=dict(outcomes), causes=dict(causes),
+    by_kind = {model: {kind: dict(b, success_rate=b["passed"]/b["tasks"],
+                violation_rate=b["violations"]/b["evaluated"] if b["evaluated"] else None)
+                for kind, b in sorted(groups.items())} for model, groups in sorted(strata.items())}
+    return dict(tasks=rows, by_model_task_kind=by_kind, outcomes=dict(outcomes), causes=dict(causes),
                 by_response={k: dict(v) for k, v in responses.items()},
                 warning_count=sum(bool(r.get("warning")) for r in rows),
                 unknown_fraction=causes["unknown"] / n if n else None,

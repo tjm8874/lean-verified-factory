@@ -32,6 +32,12 @@ class Routing(unittest.TestCase):
                    dict(base, task="c", passed=False, blocked_by="c", finding=bad, response="bounded_retry")]
         report = process_report(records)
         self.assertEqual(report["warning_count"], 1)
+        groups = process_report([dict(records[0], model="m", task_kind="constructive_def_thm"),
+                                 dict(records[2], model="m", task_kind="declarative_proof",
+                                      instruction_violation=True)])["by_model_task_kind"]["m"]
+        self.assertEqual(groups["constructive_def_thm"]["success_rate"], 1)
+        self.assertIsNone(groups["constructive_def_thm"]["violation_rate"])
+        self.assertEqual(groups["declarative_proof"]["violation_rate"], 1)
         self.assertEqual(len(report["outcomes"]), 3)
         self.assertEqual(report["scores"], {"tools": 2/3, "subgoals": None, "proof": 2/3})
         with self.assertRaises(ValueError):
@@ -42,6 +48,36 @@ class Routing(unittest.TestCase):
 
 @unittest.skipUnless(has_toolchain(), "requires Lean 4.36")
 class CompiledChanges(unittest.TestCase):
+    def test_construction_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lean-toolchain").write_text(TOOLCHAIN + "\n")
+            (root / "lakefile.toml").write_text('name = "Rules"\n[[lean_lib]]\nname = "Rules"\n')
+            (root / "Rules.lean").write_text("""
+def make (n : Nat) := n+1
+def predicate (n : Nat) : Prop := n < n+1
+theorem predicate_ok (n : Nat) : predicate n := Nat.lt_succ_self n
+theorem bound (n : Nat) : n < make n := Nat.lt_succ_self n
+theorem bare (n : Nat) : ∃ k, k = make n := ⟨_, rfl⟩
+theorem indirect (n : Nat) (_h : n < make n) : n = n := rfl
+noncomputable def hide (n : Nat) := n + 1
+noncomputable def guess : Nat := Classical.choose (show ∃ n : Nat, n = 1 from ⟨1, rfl⟩)
+theorem hidden (n : Nat) : n < hide n := Nat.lt_succ_self n
+theorem guessed : guess = 1 := Classical.choose_spec (show ∃ n : Nat, n = 1 from ⟨1, rfl⟩)
+""")
+            cmd = [sys.executable, ROOT / "scripts/check_lean_spec_faithfulness.py",
+                   root, "--json", "--constructive-pair", "make", "bound"]
+            good = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            for impl, proof in [("make","bare"), ("make","indirect"), ("hide","hidden"),
+                                ("guess","guessed"), ("absent","bound"), ("predicate", "predicate_ok")]:
+                cmd.extend(["--constructive-pair", impl, proof])
+            bad = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            failures = json.loads(bad.stdout)["constructive_pairs"]
+            self.assertEqual(len(failures), 6, failures)
+            self.assertTrue(all(f["rule"] == "NON_CONSTRUCTIVE_ESCAPE" for f in failures))
+
     def test_isolation_and_reverse_closure(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -64,6 +100,10 @@ theorem spare (n : Nat) : n = n := by rfl
             self.assertEqual(p.returncode, expected, p.stdout + p.stderr)
             self.assertEqual(set(json.loads(p.stdout)["spec_impl"]), {"Spec.f"} if expected else set())
 
+        private = source.replace("def Impl.f", "def Impl.g (n : Nat) := n + 2\nprivate def Impl.f")
+        check(private, 0)
+        for call in ("Impl.f n", "bridge n"):
+            check(private.replace("Nat.succ n", call), 1)
         check(source, 0)
         old = impact(inventory(root))
         pin = digest(encoded(old))
