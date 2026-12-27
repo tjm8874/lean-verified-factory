@@ -879,6 +879,8 @@ def main() -> int:
     parser.add_argument("--module", action="append", default=[], help="Module(s) for --env-check")
     parser.add_argument("--constructive-pair", nargs=2, action="append", metavar=("DEFINITION", "THEOREM"),
                         help="require a compiled implementation and its verification theorem")
+    parser.add_argument("--constructive-plan", type=Path, help="namespace-wide construction requirements")
+    parser.add_argument("--constructive-plan-sha256", help="independent pin for the construction plan")
     parser.add_argument("--isolate", nargs=2, metavar=("SPEC_NAMESPACE", "IMPL_NAMESPACE"))
     parser.add_argument("--spec-mutation", action="store_true", help="Run Spec Premise Mutation Testing via `lake env lean`")
     parser.add_argument("--locks", default=None, help="Optional theorem_locks.json to scope --spec-mutation")
@@ -900,13 +902,21 @@ def main() -> int:
         max_indent_spaces=args.max_indent_spaces,
         strict_modularity=args.strict_modularity,
     )
-    if args.constructive_pair or args.isolate:
-        from change_inventory import constructive, inventory, isolation
+    if (args.constructive_plan is None) != (args.constructive_plan_sha256 is None):
+        parser.error("specify both --constructive-plan and --constructive-plan-sha256")
+    if args.constructive_pair or args.constructive_plan or args.isolate:
+        from change_inventory import constructive, constructive_plan, inventory, isolation
+        from requirement_data import pinned_json
 
         try:
+            plan = (pinned_json(args.constructive_plan, args.constructive_plan_sha256)
+                    if args.constructive_plan else None)
             graph = inventory(root)
-            if args.constructive_pair:
-                findings = constructive(graph, args.constructive_pair)
+            if args.constructive_pair or args.constructive_plan:
+                findings = constructive(graph, args.constructive_pair or [])
+                if args.constructive_plan:
+                    findings.extend(constructive_plan(graph, plan))
+                    res["allow_declarative"] = plan["allow_declarative"]
                 res["constructive_pairs"] = findings
                 if findings:
                     res["status"] = "FAIL"

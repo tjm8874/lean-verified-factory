@@ -1,0 +1,10 @@
+{
+  "namespace": "Allocation",
+  "pairs": {
+    "Allocation.withinBudget": "Allocation.grant",
+    "Allocation.enough": "Allocation.grant"
+  },
+  "allow_declarative": {
+    "Allocation.zeroFeasible": "Feasibility lemma for the specification, independent of the allocation algorithm."
+  }
+}

@@ -5,6 +5,8 @@ positive denominator per polynomial. Lean uses cross products over Int.
 """
 import argparse
 from fractions import Fraction
+from itertools import zip_longest
+from math import comb
 import json
 import operator
 import os
@@ -104,10 +106,47 @@ def strength(goal):
     return dict(result, status="UNDERCONSTRAINED" if weak else "NO_SURVIVORS", mutants=cases)
 
 
+def turning_points(coefficients, lo, hi):
+    """Partition an integer interval into monotone pieces of a polynomial."""
+    points = {lo, hi}
+    if hi - lo < 2 or len(coefficients) <= 2:
+        return points
+    # Delta(x) = P(x+1) - P(x) has one less degree. Where Delta is
+    # monotone, a binary search locates the switch in the direction of P.
+    delta = [sum(comb(i, j) * coefficients[i] for i in range(j + 1, len(coefficients)))
+             for j in range(len(coefficients) - 1)]
+    if not any(delta):
+        return points
+
+    def slope(x):
+        return sum(c * x**i for i, c in enumerate(delta))
+
+    cuts = sorted(turning_points(delta, lo, hi - 1))
+    for a, b in zip(cuts, cuts[1:]):
+        first, last = slope(a), slope(b)
+        if first == 0:
+            points.add(a)
+        if last == 0:
+            points.add(b)
+        if first * last < 0:
+            while b - a > 1:
+                mid = (a + b) // 2
+                if first * slope(mid) > 0:
+                    a = mid
+                else:
+                    b = mid
+            points.add(b)
+    return points
+
+
 def probes(goal, witness=None):
     lo, hi, op, left, right = parse_goal(goal)
     check = lambda n: OPS[op](value(left, n), value(right, n))
-    points = sorted({n for n in [lo, lo + 1, -1, 0, 1, hi - 1, hi] if lo <= n <= hi})
+    # Search the difference: extrema of either operand alone can miss a violation.
+    gap = [a * right[1] - b * left[1]
+           for a, b in zip_longest(left[0], right[0], fillvalue=0)]
+    points = sorted(turning_points(gap, lo, hi) |
+                    {n for n in (lo + 1, -1, 0, 1, hi - 1) if lo <= n <= hi})
     if witness is not None:
         integer(witness)
     else:

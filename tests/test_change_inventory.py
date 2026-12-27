@@ -8,7 +8,7 @@ from pathlib import Path
 from test_lean_env_audit import ROOT, TOOLCHAIN, has_toolchain
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from change_inventory import impact, inventory
+from change_inventory import constructive_plan, impact, inventory
 from proof_diagnostics import finding
 from proof_routing import classify, process_report
 from requirement_data import digest, encoded
@@ -58,6 +58,8 @@ def make (n : Nat) := n+1
 def predicate (n : Nat) : Prop := n < n+1
 theorem predicate_ok (n : Nat) : predicate n := Nat.lt_succ_self n
 theorem bound (n : Nat) : n < make n := Nat.lt_succ_self n
+abbrev HasWitness (n : Nat) := ∃ k, k = n
+theorem wrapped (n : Nat) : HasWitness (make n) := ⟨_, rfl⟩
 theorem bare (n : Nat) : ∃ k, k = make n := ⟨_, rfl⟩
 theorem indirect (n : Nat) (_h : n < make n) : n = n := rfl
 noncomputable def hide (n : Nat) := n + 1
@@ -69,14 +71,52 @@ theorem guessed : guess = 1 := Classical.choose_spec (show ∃ n : Nat, n = 1 fr
                    root, "--json", "--constructive-pair", "make", "bound"]
             good = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-            for impl, proof in [("make","bare"), ("make","indirect"), ("hide","hidden"),
+            for impl, proof in [("make","bare"), ("make", "wrapped"), ("make","indirect"), ("hide","hidden"),
                                 ("guess","guessed"), ("absent","bound"), ("predicate", "predicate_ok")]:
                 cmd.extend(["--constructive-pair", impl, proof])
             bad = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             failures = json.loads(bad.stdout)["constructive_pairs"]
-            self.assertEqual(len(failures), 6, failures)
+            self.assertEqual(len(failures), 7, failures)
             self.assertTrue(all(f["rule"] == "NON_CONSTRUCTIVE_ESCAPE" for f in failures))
+
+    def test_namespace_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lean-toolchain").write_text(TOOLCHAIN + "\n")
+            (root / "lakefile.toml").write_text('name = "Rules"\n[[lean_lib]]\nname = "Rules"\n')
+            (root / "Rules.lean").write_text("""
+namespace Build
+def make (n : Nat) := n+1
+theorem bound (n : Nat) : n < make n := Nat.lt_succ_self n
+private theorem internalOnly : True := trivial
+theorem Extra.existsOnly (n : Nat) : ∃ k, k = n := ⟨_, rfl⟩
+end Build
+theorem BuildOther.outside : True := trivial
+""")
+            pairs = {"Build.bound": "Build.make"}
+            plan = dict(namespace="Build", pairs=pairs, allow_declarative={})
+            graph = inventory(root)
+            failures = constructive_plan(graph, plan)
+            self.assertEqual([item["theorem"] for item in failures], ["Build.Extra.existsOnly"])
+            self.assertEqual(failures[0]["rule"], "NON_CONSTRUCTIVE_ESCAPE")
+            for invalid in ({"Build.bound": "skip"}, {"Build.missing": "obsolete"},
+                            {"Build.Extra.existsOnly": " "}, {"BuildOther.outside": "wrong namespace"}):
+                with self.assertRaises(ValueError):
+                    constructive_plan(graph, dict(plan, allow_declarative=invalid))
+            plan["allow_declarative"] = {"Build.Extra.existsOnly": "auxiliary existence lemma"}
+            path = root / "plan.json"
+            path.write_bytes(encoded(plan))
+            cmd = [sys.executable, ROOT / "scripts/check_lean_spec_faithfulness.py", root,
+                   "--json", "--constructive-plan", path, "--constructive-plan-sha256",
+                   digest(path.read_bytes())]
+            good = subprocess.run(cmd, text=True, capture_output=True, timeout=120)
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertEqual(json.loads(good.stdout)["allow_declarative"], plan["allow_declarative"])
+            path.write_bytes(encoded(dict(plan, allow_declarative={})))
+            bad = subprocess.run(cmd, text=True, capture_output=True, timeout=120)
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("SHA-256 mismatch", bad.stdout)
 
     def test_isolation_and_reverse_closure(self):
         work = tempfile.TemporaryDirectory()

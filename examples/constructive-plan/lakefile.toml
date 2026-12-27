@@ -1,0 +1,4 @@
+name = "Allocation"
+defaultTargets = ["Allocation"]
+[[lean_lib]]
+name = "Allocation"
