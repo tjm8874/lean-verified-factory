@@ -146,7 +146,7 @@ python3 scripts/check_numeric_claim.py "$d/weak.json" --strength \
   --sha256 d5567d4e4d93a03904f8d002ac62b8611e8cf2ba7966cc566b656175eec234c0
 ```
 
-整数区間の両端とその内側の隣接点、区間に含まれる −1、0、1 を調べる。比較するのは正の分母を持つ一変数の多項式で、係数は定数項から8次までの整数を順に並べる。Python では有理数、Lean では分母を払った整数で `<`、`≤`、`=` を照合する。
+整数区間の両端とその内側の隣接点、区間に含まれる −1、0、1 に加えて、両辺の差が増加から減少、または減少から増加に転じる候補も調べる。比較するのは正の分母を持つ一変数の多項式で、係数は定数項から8次までの整数を順に並べる。Python では有理数、Lean では分母を払った整数で `<`、`≤`、`=` を照合する。
 
 最初の例では x = 8 が x/3 < 8/3 を満たさない。全称命題の否定を Lean で証明し、公理監査と `leanchecker` に通った場合に限り `REFUTED` を返す。`--witness` で渡した値が範囲外の場合や証明を確認できない場合は `WITNESS-UNCERTIFIED`、標本から反例が見つからなければ `INCONCLUSIVE` とする。後者も命題の正しさは保証しない。
 
@@ -159,3 +159,27 @@ python3 scripts/check_numeric_claim.py "$d/weak.json" --strength \
 `check_lean_spec_faithfulness.py` に `--constructive-pair make bound` を指定すると、定理 `bound` の結論が定義 `make` を直接参照するか調べる。複数の組を指定できる。通常のゲートでは `LEAN_SPEC_FAITHFULNESS=1` と `CONSTRUCTIVE_DEF`、`CONSTRUCTIVE_THEOREM` を設定する。定義の欠落、命題や証明だけを返す定義、存在だけを示す結論、仮定からの参照だけで済ませた定理、ローカル定義をたどって見つけた `noncomputable` や古典選択を報告する。定理の強さや外部ライブラリを含む計算可能性の保証は別途必要になる。
 
 `--proof-outcomes` では、各行に `model`、`task_kind`（`constructive_def_thm`、`declarative_proof`、`repair`）、真偽値の `instruction_violation` を追加できる。モデルと課題別に成功率を出し、指示違反率は評価のある行だけで計算する。評価がなければ `null` となる。
+
+### 区間内の反例を探す（#81・#82）
+
+0 から 1,000 の整数で `0 < (x - 13)²` を調べると、端に近い 0、1、999、1,000 ではすべて成立する。次の例は x = 13 を見つけ、Lean で反証を検証して `REFUTED` と終了値1を返す。
+
+```sh
+python3 scripts/check_numeric_claim.py examples/numeric-claims/interior.json \
+  --sha256 ecb2f2a5d54766f739b58508fba886a30a596a11c1830e658f9763562b858ed4
+```
+
+正の分母を払った両辺の差を P とし、隣り合う値の差 P(x+1) − P(x) を求める。差を取るたびに次数が下がるので、低い次数から順に単調な区間を求め、符号が切り替わる位置を整数の二分探索で絞り込める。この計算は候補を探すために使う。反例が見つからなければ従来どおり `INCONCLUSIVE` とする。
+
+### 名前空間ごとに実装と定理の対応を調べる（#83）
+
+```sh
+d=examples/constructive-plan
+python3 scripts/check_lean_spec_faithfulness.py "$d" --json \
+  --constructive-plan "$d/plan.json" \
+  --constructive-plan-sha256 87562d7cf2624b0705e57e404717edf8f77d4bae58de3907d6df1f7995dea483
+```
+
+`namespace` とその配下の公開定理をコンパイル結果から取り出す。`pairs` に定理名をキー、実装の定義名を値として登録する。実装を要求しない補題は `allow_declarative` に定理名と理由を書く。例では配分額を求める定義に2件の定理を対応させ、ゼロを配分できるという補題だけを除外した。未登録の公開定理、範囲外の指定、重複、空の理由、存在命題だけを返す別名を検出する。
+
+Gate 1 では `LEAN_SPEC_DIR` とともに `CONSTRUCTIVE_PLAN`、`CONSTRUCTIVE_PLAN_SHA256` を設定する。ハッシュは確認済みの値を独立して管理する。検査対象のソースにコメントを追加しても除外は増えない。非公開定理、内部生成名、外部モジュールの定理は一覧の対象外となる。

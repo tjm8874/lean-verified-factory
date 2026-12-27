@@ -15,6 +15,7 @@
 #   LEAN_ENV_SPEC_AUDIT      (default: 0)    — Inspect compiled theorem types and proofs (requires a build)
 #   LEAN_SPEC_MUTATION       (default: 0)    — Try deleting explicit guard premises
 #   LEAN_INDEPENDENT_CHECKER (optional)      — "leanchecker", "con-ron", or "comparator"
+#   CONSTRUCTIVE_PLAN, CONSTRUCTIVE_PLAN_SHA256 — optional pinned namespace-wide pairs and exemptions
 #   THEOREM_REVIEW_FILE, THEOREM_REVIEW_SHA256 — optional pinned compiled review and cost limits
 #   JOINT_PLAN, JOINT_PLAN_SHA256, JOINT_PLAN_REPORT — optional pinned joint plan and fresh report
 #   THEOREM_LOCKS_FILE       (optional)      — Path to theorem_locks.json to verify statement signatures
@@ -36,6 +37,13 @@ ALLOW_SKIP_GATE1="${ALLOW_SKIP_GATE1:-0}"
 LEAN_ENV_AXIOM_AUDIT="${LEAN_ENV_AXIOM_AUDIT:-1}"
 LEAN_SPEC_FAITHFULNESS="${LEAN_SPEC_FAITHFULNESS:-1}"
 HYGIENE_ROOT="${HYGIENE_ROOT:-.}"
+
+if [ -n "${CONSTRUCTIVE_PLAN+x}${CONSTRUCTIVE_PLAN_SHA256+x}${CONSTRUCTIVE_DEF+x}${CONSTRUCTIVE_THEOREM+x}" ]; then
+  if [ "$LEAN_SPEC_FAITHFULNESS" != 1 ] || [ ! -d "$LEAN_SPEC_DIR" ]; then
+    echo "FAIL: construction requirements need a spec directory and faithfulness checks." >&2
+    exit 1
+  fi
+fi
 
 if [ -n "${SPEC_CLARIFICATION_DIR:-}" ]; then
   CLARIFY_ARGS=("$SPEC_CLARIFICATION_DIR")
@@ -83,6 +91,9 @@ if [ -d "$LEAN_SPEC_DIR" ]; then
   fi
   if [ "$LEAN_SPEC_FAITHFULNESS" = "1" ]; then
     FAITH_ARGS=("$LEAN_SPEC_DIR")
+    if [ -n "${CONSTRUCTIVE_PLAN+x}${CONSTRUCTIVE_PLAN_SHA256+x}" ]; then
+      FAITH_ARGS+=(--constructive-plan "${CONSTRUCTIVE_PLAN:?missing plan}" --constructive-plan-sha256 "${CONSTRUCTIVE_PLAN_SHA256:?missing plan pin}")
+    fi
     if [ -n "${CONSTRUCTIVE_DEF+x}${CONSTRUCTIVE_THEOREM+x}" ]; then
       FAITH_ARGS+=(--constructive-pair "${CONSTRUCTIVE_DEF:?missing definition}" "${CONSTRUCTIVE_THEOREM:?missing theorem}")
     fi

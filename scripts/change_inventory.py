@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from check_theorem_locks import _compiled_graph
-from requirement_data import digest, encoded, pinned_json, require, write_new
+from requirement_data import digest, encoded, exact, pinned_json, require, write_new
 
 
 def inventory(root):
@@ -68,6 +68,26 @@ def isolation(graph, spec, impl):
         if blocked:
             violations[name] = sorted(blocked)
     return violations
+
+
+def constructive_plan(graph, plan):
+    """Every public theorem in the selected namespace needs an explicit decision."""
+    exact(plan, "namespace pairs allow_declarative")
+    namespace, pairs, exemptions = plan["namespace"], plan["pairs"], plan["allow_declarative"]
+    require(isinstance(namespace, str) and all(p.strip() for p in namespace.split(".")),
+            "invalid constructive namespace")
+    require(type(pairs) is dict and pairs and type(exemptions) is dict, "missing constructive pairs")
+    require(all(isinstance(v, str) and v.strip() for v in [*pairs.values(), *exemptions.values()]),
+            "missing definition or declarative reason")
+    require(not pairs.keys() & exemptions.keys(), "paired theorem cannot be exempt")
+    targets = {name for name, row in graph["nodes"].items()
+               if name.startswith(namespace + ".") and row["audit"]["public_theorem"]}
+    require((pairs.keys() | exemptions.keys()) <= targets, "unknown or out-of-scope theorem")
+    findings = constructive(graph, [(impl, thm) for thm, impl in sorted(pairs.items())])
+    for name in sorted(targets - pairs.keys() - exemptions.keys()):
+        findings.append(dict(rule="NON_CONSTRUCTIVE_ESCAPE", theorem=name,
+                             definition=None, reasons=["unpaired theorem"]))
+    return findings
 
 
 def constructive(graph, pairs):
