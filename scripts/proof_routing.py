@@ -8,6 +8,7 @@ from requirement_data import require
 ROUTES = {
     "non_terminating": "human_review",
     "counterexample": "human_review",
+    "unverified_numeric": "human_review",
     "decomposition": "review_subtree",
     "missing_premise": "retrieve_premises",
     "unknown": "bounded_retry",
@@ -29,10 +30,8 @@ def classify(row):
         return "counterexample"
     closed = re.fullmatch(r"([0-9]{1,18}) (=|≤|<) ([0-9]{1,18})", goal)
     if closed and lines == ["unsolved goals", "⊢ " + goal]:
-        a, op, b = closed.groups()
-        x, y = int(a), int(b)
-        if not {"=": x == y, "≤": x <= y, "<": x < y}[op]:
-            return "counterexample"
+        # Pretty-printing can erase the distinction between Nat, UInt, Fin and BitVec.
+        return "unverified_numeric"
     # Restrict contradictions to one named case, one Nat variable and a
     # mutually exclusive pair. Do not combine facts from sibling goals.
     if sum(line.startswith("case ") for line in lines) == 1 and goal and "\n" not in goal and lines[0] == "unsolved goals":

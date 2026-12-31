@@ -32,9 +32,19 @@ private def measureCommands : FrontendM Unit := do
       let decl := cmd[1]
       let body := decl[3]
       let name := decl[1][0].getId
+      let env := (← getCommandState).env
+      let some pos := decl[1][0].getPos? | throw (IO.userError "missing name position")
+      let position := (← getInputContext).fileMap.toPosition pos
+      let mut matchesAtName := #[]
+      for (n, info) in env.constants.map₂ do
+        if info.isTheorem && !st.env.contains n then
+          if let some ranges := declRangeExt.find? env n then
+            if ranges.selectionRange.pos == position then
+              matchesAtName := matchesAtName.push n
+      let #[qualified] := matchesAtName | throw (IO.userError s!"ambiguous theorem {name}")
       let some a := body.getPos? | throw (IO.userError "no proof position")
       let some b := body.getTailPos? | throw (IO.userError "no proof end")
-      IO.println ("COST " ++ (Json.arr #[toJson name.toString, toJson (tokens body),
+      IO.println ("COST " ++ (Json.arr #[toJson name.toString, toJson qualified.toString, toJson (tokens body),
         toJson elapsed, toJson a.byteIdx, toJson b.byteIdx]).compress)
     else if (cmd.find? (·.isOfKind `Lean.Parser.Command.theorem)).isSome then
       throw (IO.userError "unsupported theorem wrapper")

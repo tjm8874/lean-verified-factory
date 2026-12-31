@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/proof-diagnostics"
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+from capture_build import receipt, snapshot
 from diagnose_proofs import markdown
 from proof_boundary import checked_changes, threshold
 from proof_diagnostics import byte_offset, diagnose, finding, messages, span
@@ -155,6 +156,8 @@ class LakeDiagnosis(unittest.TestCase):
             check=False,
         )
         (self.work / "build.log").write_bytes(result.stdout)
+        self.receipt = receipt(snapshot(self.project), result.stdout, result.returncode)
+        (self.work / "receipt.json").write_bytes(self.receipt)
         return result.returncode
 
     def cli(self, code, *extra):
@@ -164,6 +167,7 @@ class LakeDiagnosis(unittest.TestCase):
                 SCRIPTS / "diagnose_proofs.py",
                 "--root",
                 self.project,
+                "--receipt", self.work / "receipt.json", "--receipt-sha256", digest(self.receipt),
                 "--log",
                 self.work / "build.log",
                 "--exit-code",
@@ -176,6 +180,20 @@ class LakeDiagnosis(unittest.TestCase):
             check=False,
             timeout=120,
         )
+
+    def test_build_binding(self):
+        src = "theorem x (n : Nat) (h : 0 < n) : 0 ≤ n := by skip\n"
+        code = self.compile("Trial", src)
+        self.assertEqual(code, 1)
+        path = self.project / "Trial.lean"
+        for body in [src.replace("(h", "(k"), src.replace("skip", "exact Nat.le_of_lt h")]:
+            path.write_text(body)
+            self.assertEqual(self.cli(code).returncode, 2)
+            self.assertFalse((self.work / "reports").exists())
+        path.write_text(src)
+        self.assertEqual(self.cli(0).returncode, 2)
+        (self.work / "build.log").write_bytes(b"other")
+        self.assertEqual(self.cli(code).returncode, 2)
 
     def test_live_build_maps_exact_have_bytes_and_refuses_changed_locks(self):
         tasks = read_json(EXAMPLE / "tasks.json")

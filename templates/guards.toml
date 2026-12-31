@@ -1,3 +1,12 @@
+required_pairs = ["abba_gain"]
+
+[[pair]]
+id = "abba_gain"
+file = "scripts/abba_gate.py"
+target = "passed = 100 * delta >= threshold * med_a"
+test_cmd = "python3 tests/test_abba_anti_gaming.py ABBA.test_discrimination"
+expected_failure_line = "AssertionError: ABBA threshold mismatch"
+
 # Guard Mutation Test Catalog (Gate 3)
 # Each probe must pass before mutation. For behavioral evidence, set an exact
 # assertion output line unique to the failing probe. Legacy entries without

@@ -156,9 +156,14 @@ theorem changed (n : Nat) : n + 1 ≤ 8 ∧ ¬ (n = 6) := by
             log = work / "build.log"
             log.write_bytes(failed.stdout)
             folder = work / "diagnosis"
+            from capture_build import receipt, snapshot
+            data = receipt(snapshot(root), log.read_bytes(), 1)
+            pinfile = root.parent / "build-receipt.json"
+            pinfile.write_bytes(data)
             command = [
                 sys.executable,
                 SCRIPTS / "diagnose_proofs.py",
+                "--receipt", pinfile, "--receipt-sha256", digest(data),
                 "--root",
                 root,
                 "--log",
