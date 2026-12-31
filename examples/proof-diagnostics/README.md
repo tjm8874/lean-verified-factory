@@ -28,9 +28,10 @@ PY
 python3 scripts/check_theorem_locks.py "$work/gold" --generate --locks "$work/locks.json"
 pin=$(shasum -a 256 "$work/locks.json" | cut -d' ' -f1)
 build_rc=0
-(cd "$work/project" && lake build) >"$work/build.log" 2>&1 || build_rc=$?
+build_pin=$(python3 scripts/capture_build.py --root "$work/project" --out "$work/build") || build_rc=$?
 test "$build_rc" = 1
-python3 scripts/diagnose_proofs.py --root "$work/project" --log "$work/build.log" \
+python3 scripts/diagnose_proofs.py --root "$work/project" --log "$work/build/build.log" \
+  --receipt "$work/build/receipt.json" --receipt-sha256 "$build_pin" \
   --exit-code "$build_rc" --locks "$work/locks.json" --locks-sha256 "$pin" \
   --out "$work/reports" || test "$?" = 1
 cat "$work/reports/report.md"
@@ -40,7 +41,7 @@ cat "$work/reports/report.md"
 
 ## 実際のプロジェクトで使う
 
-- `--root` はビルド時点のソースを保存したディレクトリです。Lean の構文解析には Factory に同梱した固定の文法を使います。診断時に候補のモジュールを実行したり、ログに現れたパスを開いたりしません。ビルド時の標準出力・標準エラーと終了値を同時に保存してください。後から渡したログとソースが同じ実行のものかは、ハッシュだけでは判別できません。
+- `--root` はビルド時点のソースを保存したディレクトリです。Lean の構文解析には Factory に同梱した固定の文法を使います。診断時に候補のモジュールを実行したり、ログに現れたパスを開いたりしません。信頼できるビルド環境で `capture_build.py` を実行し、出力されたダイジェストをログとは別に保管してください。診断時にはソース、ビルド設定、ログ、終了値を照合します。記録がない場合や一致しない場合は、終了値2で診断を中止します。ビルド環境や外部依存の正当性までは確認しません。
 - `--locks` と `--locks-sha256` は対で指定します。省略した場合、同名の宣言がある場合、命題やファイルが変わった場合は変更範囲を示しません。対応できるのは `:=` で始まる証明で、型付き `have` があれば該当する最も内側の右辺だけです。構文を解析できないときや改行に CR があるときも範囲を示しません。
 - `--out` は毎回新しいディレクトリを指定します。ログの抜粋や比較時の入力を含むため、出力は非公開で保管してください。終了値は通常 `0`、ビルド失敗または人の確認が必要な場合は `1`、入力不備やビルド成功時にソースを解析できなかった場合は `2` です。終了値だけで仕様の妥当性は保証できません。
 

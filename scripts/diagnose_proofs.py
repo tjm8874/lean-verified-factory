@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from capture_build import receipt, snapshot
 from proof_boundary import checked_changes
 from proof_routing import recommendation
 from proof_diagnostics import IDENT, diagnose
@@ -172,7 +173,16 @@ def analyze(args):
         "incomplete change evidence",
     )
     locks = pinned_json(args.locks, args.locks_sha256) if args.locks else None
-    report = diagnose(args.root, args.log.read_bytes().decode(), args.exit_code, locks)
+    raw = args.log.read_bytes()
+    inputs = snapshot(args.root)
+    expected = receipt(inputs, raw, args.exit_code)
+    require(args.receipt is not None and args.receipt_sha256 and
+            digest(expected) == args.receipt_sha256 and args.receipt.read_bytes() == expected,
+            "rebuild required: missing or mismatched build receipt")
+    report = diagnose(args.root, raw.decode(), args.exit_code, locks)
+    require(snapshot(args.root) == inputs and
+            all(inputs.get(k) == v for k, v in report["sources"].items()), "build inputs changed")
+    report["receipt_sha256"] = args.receipt_sha256
     report["locks_sha256"] = args.locks_sha256
     require(
         (args.clause_inventory is None) == (args.clause_inventory_sha256 is None),
@@ -209,6 +219,10 @@ def analyze(args):
                 row["editable"] = None
                 row["severity"] = "human_review"
                 row["suggestion"] = "実行上限に達しました。時間のかかる証明箇所を確認してください。"
+            elif row["routing"]["cause"] == "unverified_numeric":
+                row["editable"] = None
+                row["severity"] = "human_review"
+                row["suggestion"] = "表示だけでは数値の型が分かりません。元の命題と型を確認してください。"
             elif row["routing"]["cause"] in {"counterexample", "decomposition"}:
                 row["editable"] = None
                 row["severity"] = "human_review"
@@ -264,6 +278,8 @@ def main():
         type=Path,
         help="trusted #31 output with Delta.json, Delta.lean and Design.lean",
     )
+    p.add_argument("--receipt", type=Path, help="capture_build.py receipt")
+    p.add_argument("--receipt-sha256", help="digest from the trusted build job")
     p.add_argument("--delta-sha256", help="trusted job's digest of Delta.json")
     p.add_argument("--basis-sha256", help="independent approval baseline digest")
     p.add_argument(
@@ -283,7 +299,7 @@ def main():
         RecursionError,
     ):
         print(
-            "Diagnosis rejected. Check the build snapshot, status, pins and output path.",
+            "Diagnosis rejected. Rebuild with capture_build.py and check the receipt, pins and output path.",
             file=sys.stderr,
         )
         return 2

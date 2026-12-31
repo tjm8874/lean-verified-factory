@@ -14,6 +14,7 @@ For each entry:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -31,7 +32,20 @@ def _run_probe(command: str, root: Path, env: dict[str, str]) -> subprocess.Comp
 
 def run_guard_mutations(catalog_path: Path, repo_root: Path) -> dict:
     data = tomllib.loads(catalog_path.read_text(encoding="utf-8"))
-    guards = data.get("guard", [])
+    guards = list(data.get("guard", []))
+    # Each enrolled decision needs a positive reference and both negative
+    # boundary probes. A missing probe or a mere crash is not evidence.
+    enrolled = data.get("required_pairs", [])
+    pairs = data.get("pair", [])
+    ids = [entry["id"] for entry in pairs]
+    if (len(ids) != len(set(ids)) or sorted(enrolled) != sorted(ids)
+            or any(not p.get("expected_failure_line") or p["target"].count(" >= ") != 1 for p in pairs)):
+        return {"status": "FAIL", "total": 0, "killed": 0, "survived": 0,
+                "results": [{"id": "pairs", "status": "INVALID_SPEC_PAIR"}]}
+    for pair in pairs:
+        for kind, op in (("strict", " > "), ("reversed", " <= ")):
+            guards.append(dict(pair, id=pair["id"] + "/" + kind,
+                               replacement=pair["target"].replace(" >= ", op)))
     if not guards:
         return {"status": "FAIL", "total": 0, "killed": 0, "survived": 0, "results": [{"error": "No [[guard]] entries in catalog"}]}
 
@@ -63,6 +77,9 @@ def run_guard_mutations(catalog_path: Path, repo_root: Path) -> dict:
         mutated = orig_text.replace(target, replacement, 1)
         child_env = dict(os.environ)
         child_env.pop("GUARD_MUTATION_CATALOG", None)
+        # Same-size mutations can otherwise hit the positive run's bytecode.
+        child_env["PYTHONPYCACHEPREFIX"] = str(repo_root / ".guard-no-cache")
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
         expected = entry.get("expected_failure_line")
         if expected is not None and (
             not isinstance(expected, str) or not expected.strip() or expected.splitlines() != [expected]
@@ -91,19 +108,23 @@ def run_guard_mutations(catalog_path: Path, repo_root: Path) -> dict:
             survived += 1
             results.append({"id": gid, "status": "TIMEOUT", "detail": f"Timed out after {exc.timeout}s"})
             continue
+        evidence = dict(reference_sha256=hashlib.sha256(orig_bytes).hexdigest(),
+                        mutant_sha256=hashlib.sha256(mutated.encode()).hexdigest(),
+                        baseline_returncode=baseline.returncode)
         if proc.returncode == 0:
             survived += 1
-            results.append({"id": gid, "status": "SURVIVED", "detail": "Test passed with the mutation"})
+            results.append({**evidence, "id": gid, "status": "SURVIVED", "detail": "Test passed with the mutation"})
         elif expected is not None and expected not in proc.stdout.splitlines():
             survived += 1
-            results.append({"id": gid, "status": "UNEXPECTED_FAILURE", "returncode": proc.returncode,
+            results.append({**evidence, "id": gid, "status": "UNEXPECTED_FAILURE", "returncode": proc.returncode,
                             "detail": proc.stdout[-500:]})
         else:
             killed += 1
-            results.append({"id": gid, "status": "KILLED", "returncode": proc.returncode})
+            results.append({**evidence, "id": gid, "status": "KILLED", "returncode": proc.returncode})
 
     return {
         "status": "PASS" if survived == 0 else "FAIL",
+        "catalog_sha256": hashlib.sha256(catalog_path.read_bytes()).hexdigest(),
         "total": len(guards),
         "killed": killed,
         "survived": survived,

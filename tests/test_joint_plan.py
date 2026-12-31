@@ -183,9 +183,14 @@ theorem reflexive (n : Nat) (pos : n > 0) : n = n := rfl
             )
             self.assertNotEqual(proc.returncode, 0)
             (path / "failure.log").write_bytes(proc.stdout + proc.stderr)
+            from capture_build import receipt, snapshot
+            data = receipt(snapshot(path), (path / "failure.log").read_bytes(), 1)
+            pinfile = path.parent / "build-receipt.json"
+            pinfile.write_bytes(data)
             cmd = [
                 sys.executable,
                 SCRIPTS / "diagnose_proofs.py",
+                "--receipt", pinfile, "--receipt-sha256", digest(data),
                 "--root",
                 path,
                 "--log",

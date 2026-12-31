@@ -1,5 +1,6 @@
 """Trusted Lake projects only. Keep the specification pin separate from proof evidence."""
 
+from collections import Counter
 import json
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ def measure(root):
     run(root, "lake", "build")
     # Lake's default targets can omit libraries. Build all local inputs too.
     run(root, "lake", "build", *modules)
-    found = {}
+    rows = []
     for mod in modules:
         file = mod.replace(".", "/") + ".lean"
         lines = run(root, "lake", "env", "lean", "--run", str(HELPER), file, mod)
@@ -38,15 +39,21 @@ def measure(root):
         for line in lines:
             if not line.startswith("COST "):
                 continue
-            name, tokens, beats, a, b = json.loads(line[5:])
-            require(name not in found and tokens > 0 and beats > 0, "ambiguous theorem")
-            found[name] = {
-                "file": file,
-                "proof_tokens": tokens,
-                "elab_heartbeats": beats,
-                "start": a,
-                "end": b,
-            }
+            rows.append((file, *json.loads(line[5:])))
+    # Preserve v1 lock keys when unique. For collisions use the elaborated
+    # names identified by the compiler at each declaration's source position.
+    counts = Counter(row[1] for row in rows)
+    found = {}
+    for file, label, qualified, tokens, beats, a, b in rows:
+        name = qualified if counts[label] > 1 else label
+        require(name not in found and tokens > 0 and beats > 0, "ambiguous theorem")
+        found[name] = {
+            "file": file,
+            "proof_tokens": tokens,
+            "elab_heartbeats": beats,
+            "start": a,
+            "end": b,
+        }
     require(found, "no review targets")
     return found
 
@@ -122,6 +129,17 @@ def review_index(review):
     return index
 
 
+def dominance(before, after):
+    delta = [after[m] - before[m] for m in METRICS]
+    if not any(delta):
+        return "unchanged"
+    if max(delta) <= 0:
+        return "improved"
+    if min(delta) >= 0:
+        return "regressed"
+    return "tradeoff"
+
+
 def compare(baseline, current):
     old, new = review_index(baseline), review_index(current)
     stale = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
@@ -135,6 +153,8 @@ def compare(baseline, current):
         "status": "FAIL" if stale or over else "PASS",
         "stale": stale,
         "exceeded_limits": over,
+        "pareto": {k: dominance(baseline["locks"][k], current["locks"][k])
+                   for k in sorted(old.keys() & new.keys()) if old[k] == new[k]},
         "observed": current,
     }
 

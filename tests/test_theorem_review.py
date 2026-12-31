@@ -45,6 +45,28 @@ class Review(unittest.TestCase):
         self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
 
+    def test_tradeoff_is_not_improvement(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from theorem_review import dominance
+        def cost(tokens, beats):
+            return dict(proof_tokens=tokens, elab_heartbeats=beats)
+        before = cost(20, 100)
+        self.assertEqual(dominance(before, cost(19, 200)), "tradeoff")
+        self.assertEqual(dominance(before, cost(19, 100)), "improved")
+        self.assertEqual(dominance(before, cost(21, 100)), "regressed")
+        self.assertEqual(dominance(before, before), "unchanged")
+
+    def test_namespaces(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from theorem_review import measure
+        left = "theorem keep (n : Nat) : n + 0 = n := by rfl"
+        right = "theorem keep (n : Nat) : 0 + n = n := by exact Nat.zero_add n"
+        for text in [f"namespace Left\n{left}\nend Left\nnamespace Right\n{right}\nend Right",
+                     left.replace("keep", "Left.keep") + "\n" + right.replace("keep", "Right.keep")]:
+            self.src.write_text(text + "\n")
+            costs = measure(self.project)
+            self.assertEqual({k: v["proof_tokens"] for k, v in costs.items()}, {"Left.keep": 3, "Right.keep": 5})
+
     def test_three_column_coverage(self):
         code = (ROOT / "scripts/review_questions.lean").read_text()
         helper = code[code.index("private def jointValues"):code.index("private def natBinder")]

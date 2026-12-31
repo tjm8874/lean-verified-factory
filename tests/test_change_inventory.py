@@ -23,7 +23,7 @@ class Routing(unittest.TestCase):
         branch = failed("unsolved goals\ncase right\nn : Nat\nh : n < 1\nk : n ≥ 1\n⊢ n = 4")
         guard = failed("unsolved goals\nn : Nat\nh : 0 < n\n⊢ n ≠ 0")
         self.assertEqual([classify(x) for x in [bad, branch, guard]],
-                         ["counterexample", "decomposition", "missing_premise"])
+                         ["unverified_numeric", "decomposition", "missing_premise"])
         self.assertEqual(classify(failed("unsolved goals\nh : False\n⊢ 3 < 2")), "unknown")
         base = dict(type="PROOF_OUTCOME", tools=[2, 3], subgoals=[0, 0], passed=True,
                     assisted=False, retries=0, finding=None)
@@ -59,6 +59,8 @@ def predicate (n : Nat) : Prop := n < n+1
 theorem predicate_ok (n : Nat) : predicate n := Nat.lt_succ_self n
 theorem bound (n : Nat) : n < make n := Nat.lt_succ_self n
 abbrev HasWitness (n : Nat) := ∃ k, k = n
+abbrev Later (n : Nat) := ∀ m : Nat, HasWitness (n+m)
+theorem late (n : Nat) : Later (make n) := fun _ => ⟨_, rfl⟩
 theorem wrapped (n : Nat) : HasWitness (make n) := ⟨_, rfl⟩
 theorem bare (n : Nat) : ∃ k, k = make n := ⟨_, rfl⟩
 theorem indirect (n : Nat) (_h : n < make n) : n = n := rfl
@@ -71,14 +73,28 @@ theorem guessed : guess = 1 := Classical.choose_spec (show ∃ n : Nat, n = 1 fr
                    root, "--json", "--constructive-pair", "make", "bound"]
             good = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-            for impl, proof in [("make","bare"), ("make", "wrapped"), ("make","indirect"), ("hide","hidden"),
+            for impl, proof in [("make","late"), ("make","bare"), ("make", "wrapped"), ("make","indirect"), ("hide","hidden"),
                                 ("guess","guessed"), ("absent","bound"), ("predicate", "predicate_ok")]:
                 cmd.extend(["--constructive-pair", impl, proof])
             bad = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             failures = json.loads(bad.stdout)["constructive_pairs"]
-            self.assertEqual(len(failures), 7, failures)
+            self.assertEqual(len(failures), 8, failures)
             self.assertTrue(all(f["rule"] == "NON_CONSTRUCTIVE_ESCAPE" for f in failures))
+
+    def test_generated_equation(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "spec"
+            shutil.copytree(ROOT / "examples/constructive-plan", root, ignore=shutil.ignore_patterns(".lake"))
+            plan = json.loads((root / "plan.json").read_text())
+            source = root / "Allocation.lean"
+            source.write_text(source.read_text().replace("Nat.min_eq_left h", "by simp [grant, Nat.min_eq_left h]"))
+            graph = inventory(root)
+            self.assertIn("Allocation.grant.eq_1", graph["nodes"])
+            self.assertEqual(constructive_plan(graph, plan), [])
+            source.write_text(source.read_text() + "\ntheorem Allocation.authored.eq_1 : True := trivial\n")
+            self.assertEqual([x["theorem"] for x in constructive_plan(inventory(root), plan)], ["Allocation.authored.eq_1"])
 
     def test_namespace_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
